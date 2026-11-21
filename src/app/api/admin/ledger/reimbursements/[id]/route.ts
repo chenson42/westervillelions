@@ -58,7 +58,7 @@
  *   insert back (ReimbursementConflictError -> 409).
  *
  * Responses:
- *   200 { id } (reject) | { id, ledgerTransactionId } (pay)
+ *   200 { id } (reject) | { id, ledgerTransactionId, boardNotice } (pay)
  *   400 validation / unknown action / missing stale tokens
  *   401 not authenticated
  *   403 missing ledger.record / own request
@@ -83,6 +83,7 @@ import {
   getReimbursementWithMember,
   getUserEmail,
   getBudgetLineForLinkValidation,
+  getSettings,
 } from "@/lib/ledger-queries";
 import {
   REIMBURSEMENT_ACTIONABLE_STATUSES,
@@ -95,6 +96,8 @@ import {
   reimbursementTransactionStamp,
 } from "@/lib/ledger";
 import { sendEmail } from "@/lib/email";
+import { notifyBoardOfLargePayment } from "@/lib/ledger-large-payment-notice";
+import type { BoardNoticeResult } from "@/lib/ledger-board-notice";
 import { escapeHtml, getFromEmail, getAppUrl } from "@/lib/email-compose";
 import { getFiscalYear } from "@/lib/fiscal-year";
 import { resolveTreasurer } from "@/lib/board-positions";
@@ -427,8 +430,9 @@ export async function PATCH(
           beneficiaryCause: reimb.beneficiaryCause ?? null,
           budgetLineId: validatedBudgetLineId,
           paymentMethod,
-          // status 'posted' bypasses disbApprovalThresholdCents — reimbursements
-          // carry no board-approval step (DECISION-106). The stamp below IS the
+          // Posted rows never wait (DECISION-106, DECISION-130): the board is
+          // emailed after commit when the amount is over the notice threshold,
+          // see notifyBoardOfLargePayment() below. The stamp below IS the
           // lock (see reimbursementTransactionStamp): do not remove or null it.
           status: "posted",
           approvedByUserId: stamp.approvedByUserId,
@@ -475,6 +479,28 @@ export async function PATCH(
       }
     });
 
+    // Large payment notice to the board (DECISION-130): after the commit, before
+    // the member email so a slow member send cannot delay it. Isolated: a failed
+    // settings read or send yields "failed", never a failed pay.
+    let boardNotice: BoardNoticeResult;
+    try {
+      const settings = await getSettings();
+      boardNotice = await notifyBoardOfLargePayment(
+        {
+          kind: "reimbursement",
+          fundId,
+          amountCents: reimb.amountCents,
+          txnDate: paymentDate,
+          party: `${reimb.memberFirstName} ${reimb.memberLastName}`.trim(),
+          memo: note ?? reimb.description,
+        },
+        { thresholdCents: settings.disbApprovalThresholdCents, recordedByUserId: session.user.id },
+      );
+    } catch (error) {
+      console.error("[Ledger email] Large payment notice failed:", error);
+      boardNotice = "failed";
+    }
+
     const amountDollars = (reimb.amountCents / 100).toFixed(2);
     await sendMemberEmail(
       reimb,
@@ -486,7 +512,7 @@ export async function PATCH(
       "pay",
     );
 
-    return NextResponse.json({ id, ledgerTransactionId: newTxnId });
+    return NextResponse.json({ id, ledgerTransactionId: newTxnId, boardNotice });
   } catch (error) {
     if (error instanceof ReimbursementConflictError) {
       // Re-read once to pick the right message.

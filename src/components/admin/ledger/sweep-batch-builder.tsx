@@ -23,6 +23,7 @@ import {
 } from "./sweep-builder-logic";
 import { parseDollarsToCents } from "@/lib/ledger";
 import type { FundLabels } from "@/lib/ledger-fund-labels";
+import { boardNoticeToast } from "@/lib/ledger-board-notice";
 import {
   SWEEP_BATCH_MAX,
   SWEEP_ERROR_COPY,
@@ -49,7 +50,7 @@ export interface SweepBatchBuilderProps {
   canManage: boolean;
   /** Only passed for `ledger.manage` holders. */
   closeouts: SweepCloseoutRow[];
-  links: { sourceRegister: string; destRegister: string; approvals: string };
+  links: { sourceRegister: string; destRegister: string };
 }
 
 type Step = "select" | "review" | "done";
@@ -292,11 +293,12 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
         setRefreshRows(result.rows);
         return;
       case "created":
-        toast.success(
-          result.created.status === "pending"
-            ? "Sent to the board for approval."
-            : "Sweep posted to the Foundation.",
-        );
+        toast.success("Sweep posted to the Foundation.");
+        {
+          const notice = boardNoticeToast(result.created.boardNotice);
+          if (notice.level === "info" && notice.text) toast(notice.text);
+          else if (notice.level === "warning" && notice.text) toast.warning(notice.text, { duration: 15000 });
+        }
         setDone({ kind: "created", created: result.created });
         setStep("done");
         setSelected(new Set());
@@ -338,15 +340,18 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
         {done.kind === "created" ? (
           <>
             <h2 className="text-lg font-semibold text-gray-900">
-              {done.created.status === "pending" ? "Sent to the board for approval" : "Sweep posted"}
+              Sweep posted
             </h2>
             <p className="text-sm text-gray-700">
               {done.created.count} {plural(done.created.count, "gift", "gifts")},{" "}
               {formatSweepMoney(done.created.totalCents)}.{" "}
-              {done.created.status === "pending"
-                ? "The gifts stay where they are until one approver agrees. You can reject the batch from Approvals to free them."
-                : "Each gift now has its own entry on the Foundation's books."}
+              Each gift now has its own entry on the Foundation&apos;s books.
             </p>
+            {done.created.boardNotice === "failed" && (
+              <p role="alert" className="rounded-lg border border-lions-gold bg-amber-50 p-3 text-sm text-gray-800">
+                {boardNoticeToast("failed").text}
+              </p>
+            )}
           </>
         ) : (
           <>
@@ -355,12 +360,6 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
           </>
         )}
         <div className="flex flex-wrap gap-x-4">
-          <Link
-            href={done.kind === "created" && done.created.status === "pending" ? `${links.approvals}?txn=${done.created.legId}` : links.approvals}
-            className={linkClass}
-          >
-            Approvals
-          </Link>
           <Link href={links.sourceRegister} className={linkClass}>
             {labels.activity} register
           </Link>
@@ -442,9 +441,9 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
           description={
             preview
               ? `${preview.count} ${plural(preview.count, "gift", "gifts")}, ${formatSweepMoney(preview.totalCents)}. ${
-                  preview.status === "pending"
-                    ? "It is over the approval threshold, so it goes to the board and posts when one approver agrees."
-                    : "It posts right away. A manager can void it until the board approves it or a bank statement clears it."
+                  preview.willNotifyBoard
+                    ? "It posts right away and the board is emailed. A manager can void it until a bank statement clears it."
+                    : "It posts right away. A manager can void it until a bank statement clears it."
                 }`
               : ""
           }
@@ -478,10 +477,7 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
       {candidates.inPendingBatch.length > 0 && (
         <p className="rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
           {candidates.inPendingBatch.length} {plural(candidates.inPendingBatch.length, "gift is", "gifts are")} in a
-          batch waiting for board approval.{" "}
-          <Link href={links.approvals} className="font-semibold text-lions-blue hover:underline">
-            Open Approvals
-          </Link>
+          batch left pending before approvals were retired. Ask the site administrator.
         </p>
       )}
 

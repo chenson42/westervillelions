@@ -453,3 +453,19 @@ describe("Santa's Workshop nav entry (DECISION-082)", () => {
     expect(rule?.requiredFeatures).toEqual([FEATURES.SANTAS_WORKSHOP_MANAGE]);
   });
 });
+
+describe("Approvals removal (DECISION-130)", () => {
+  it("the nav has no /admin/ledger/approvals entry", () => {
+    const hrefs = ADMIN_NAVIGATION.flatMap((g) => g.items.map((i) => i.href));
+    expect(hrefs).not.toContain("/admin/ledger/approvals");
+  });
+  it("the Reimbursements entry still admits ledger.approve holders", () => {
+    const item = ADMIN_NAVIGATION.flatMap((g) => g.items).find((i) => i.href === "/admin/ledger/reimbursements");
+    expect(item).toBeDefined();
+    expect([item!.requiredFeature].flat()).toContain(FEATURES.LEDGER_APPROVE);
+  });
+  it("ledger.approve is described as budgets only", () => {
+    expect(FEATURE_DESCRIPTIONS[FEATURES.LEDGER_APPROVE]).toBe("Approve or unlock budgets");
+    expect(FEATURE_DESCRIPTIONS[FEATURES.LEDGER_APPROVE]).not.toMatch(/disbursement/i);
+  });
+});

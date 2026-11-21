@@ -100,14 +100,14 @@ export default function LedgerSettingsForm({ settings, labels }: LedgerSettingsF
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-6 max-w-xl">
 
-      {/* Disbursement approval threshold */}
+      {/* Large payment notice threshold */}
       <div>
         <label htmlFor="disb-threshold" className="block text-sm font-medium text-gray-700 mb-1">
-          Disbursement approval threshold (dollars)
+          Large payment notice threshold (dollars)
         </label>
         <p className="text-xs text-gray-500 mb-2">
-          Any disbursement at or above this amount requires board approval before posting to the
-          ledger. Set to 0 to require approval on all disbursements.
+          The board is emailed whenever a payment of more than this amount is recorded. Nothing
+          waits for approval. Set to 0 to email the board about every payment.
         </p>
         <div className="relative w-56">
           <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-gray-500 text-sm pointer-events-none">

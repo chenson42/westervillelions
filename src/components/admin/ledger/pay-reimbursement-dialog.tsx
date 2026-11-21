@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import type { LedgerFund, LedgerCategory, LedgerBankAccount } from "@/lib/db/schema";
 import type { BudgetLineOption } from "@/lib/ledger-queries";
 import BudgetLinePicker from "./budget-line-picker";
+import { boardNoticeToast, type BoardNoticeResult } from "@/lib/ledger-board-notice";
 import { getFiscalYear } from "@/lib/fiscal-year";
 import {
   REIMBURSEMENT_PAYMENT_METHODS,
@@ -187,6 +188,10 @@ export default function PayReimbursementDialog({
       }
 
       toast.success("Reimbursement marked paid. Expense transaction posted to ledger.");
+      const body = await res.json().catch(() => ({}));
+      const notice = boardNoticeToast(body.boardNotice as BoardNoticeResult);
+      if (notice.level === "info" && notice.text) toast(notice.text);
+      else if (notice.level === "warning" && notice.text) toast.warning(notice.text, { duration: 15000 });
       setOpen(false);
       router.refresh();
     } catch (err) {

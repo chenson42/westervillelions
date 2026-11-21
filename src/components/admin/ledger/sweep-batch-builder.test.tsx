@@ -51,7 +51,7 @@ function builder(over: Partial<SweepBatchBuilderProps> = {}) {
     today: "2026-10-19",
     canManage: false,
     closeouts: [],
-    links: { sourceRegister: "/r1", destRegister: "/r2", approvals: "/admin/ledger/approvals" },
+    links: { sourceRegister: "/r1", destRegister: "/r2" },
     ...over,
   };
   return renderToStaticMarkup(<SweepBatchBuilder {...props} />);
@@ -108,8 +108,8 @@ describe("select step", () => {
 
   it("names gifts that a pending batch holds", () => {
     const html = builder({ candidates: { eligible: [cand(A)], heldBack: [], inPendingBatch: [B, C] } });
-    expect(html).toContain("2 gifts are in a batch waiting for board approval");
-    expect(html).toContain("/admin/ledger/approvals");
+    expect(html).toContain("2 gifts are in a batch left pending before approvals were retired");
+    expect(html).not.toContain("/admin/ledger/approvals");
   });
 
   it("shows the empty state with the fund's stored name", () => {
@@ -171,7 +171,7 @@ function pv(over: Partial<SweepPreviewResponse> = {}): SweepPreviewResponse {
     count: 1,
     tier: "record",
     needsReason: false,
-    status: "posted",
+    willNotifyBoard: false,
     thresholdCents: 10000,
     fiscalYears: [2026],
     sentStatementMonths: [],
@@ -258,13 +258,13 @@ describe("review step", () => {
         totalCents: 0,
         tier: "manage",
         needsReason: true,
-        status: "pending",
+        willNotifyBoard: true,
         canPost: false,
       }),
     });
     expect(html).toContain(SWEEP_ROW_REFUSAL_COPY.manage_required(LABELS));
     expect(html).not.toContain("posts right away");
-    expect(html).not.toContain("goes to the board");
+    expect(html).not.toContain("the board is emailed");
     expect(html).not.toContain("Manage Ledger permission and a reason");
     expect(html).not.toContain("sweep-prior-year-reason");
     expect(html).toContain("Leave those gifts out");

@@ -10,7 +10,6 @@ import {
   getCategories,
   getOverview,
   listLedgerFiscalYears,
-  getPendingApprovals,
   getDashboard,
   getBudgetLineOptions,
 } from "@/lib/ledger-queries";
@@ -38,7 +37,6 @@ export default async function AdminLedgerPage({
   if (!canView) redirect("/access-pending"); // outside any try — safe
 
   const canRecord = await hasFeature(session.user.id, FEATURES.LEDGER_RECORD);
-  const canApprove = await hasFeature(session.user.id, FEATURES.LEDGER_APPROVE);
 
   const { entity: entityParam, fy: fyParam } = await searchParams;
 
@@ -64,11 +62,8 @@ export default async function AdminLedgerPage({
 
   if (!hasValidEntity) {
     try {
-      const [dashboard, pendingTxns] = await Promise.all([
-        getDashboard(),
-        canApprove ? getPendingApprovals() : Promise.resolve([]),
-      ]);
-      // This try/catch does correctly guard the two awaited fetches above
+      const dashboard = await getDashboard();
+      // This try/catch does correctly guard the awaited fetch above
       // (the dominant failure mode — DB/query errors — falls through to
       // LoadErrorCard as intended). What it does NOT catch is a render-phase
       // throw from inside <LedgerDashboard> itself, since constructing a JSX
@@ -79,11 +74,7 @@ export default async function AdminLedgerPage({
       // not a one-line fix. Flagged for its own work-log entry; left as-is.
       return (
         // eslint-disable-next-line react-hooks/error-boundaries -- see comment above
-        <LedgerDashboard
-          dashboard={dashboard}
-          canApprove={canApprove}
-          pendingCount={pendingTxns.length}
-        />
+        <LedgerDashboard dashboard={dashboard} />
       );
     } catch {
       return <LoadErrorCard backHref="/admin/ledger" />;
@@ -111,13 +102,12 @@ export default async function AdminLedgerPage({
       getCategories(entity.id),
       getOverview(entity.id, fiscalYear),
       listLedgerFiscalYears(entity.id),
-      canApprove ? getPendingApprovals() : Promise.resolve([]),
       getBudgetLineOptions(entity.id),
     ]);
   } catch {
     return <LoadErrorCard backHref="/admin/ledger" />;
   }
-  const [funds, bankAccounts, categories, overview, fiscalYears, pendingTxns, budgetLines] = data;
+  const [funds, bankAccounts, categories, overview, fiscalYears, budgetLines] = data;
   // Foundation counterparts for the transaction form's hint; a failure only drops the hint.
   const mirrorHints = Object.fromEntries(
     await loadMirrorProjections(categories).catch(() => new Map<string, never>()),
@@ -135,9 +125,7 @@ export default async function AdminLedgerPage({
       budgetLines={budgetLines}
       overview={overview}
       fiscalYears={fiscalYears}
-      pendingTxns={pendingTxns}
       canRecord={canRecord}
-      canApprove={canApprove}
     />
   );
 }

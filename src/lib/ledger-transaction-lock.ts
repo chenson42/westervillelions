@@ -118,7 +118,7 @@ export function sweepRefusal(
         code: kind,
         error: batch
           ? `The transfer entry of a sweep batch cannot be ${verb}. ${sweepBatchNextStep(sweepBatchState(batch))}`
-          : `The transfer entry of a sweep batch cannot be ${verb}. Reject the batch while it is pending, or void it before it is approved.`,
+          : `The transfer entry of a sweep batch cannot be ${verb}. Void the batch instead (a manager).`,
       };
     case "swept_copy":
       return {
@@ -298,8 +298,9 @@ export const LOCK_COPY: Record<TransactionLockKind, { label: string; nextStep: s
     nextStep: "Rejected transactions are kept as a record. Enter a new transaction instead.",
   },
   pending: {
-    label: "Awaiting approval",
-    nextStep: "Reject the pending request and enter it again, or wait for the board's decision.",
+    label: "Pending (older entry)",
+    nextStep:
+      "This entry was recorded before board approvals were retired and is not counted in balances. Ask the site administrator to resolve it.",
   },
   dues_synced: {
     label: "Posted from dues",
@@ -308,7 +309,7 @@ export const LOCK_COPY: Record<TransactionLockKind, { label: string; nextStep: s
   sweep_batch: {
     label: "Sweep batch",
     nextStep:
-      "The batch can't be edited or deleted. Reject it while it is pending, or void it (manager) before it is approved.",
+      "The batch can't be edited or deleted. Void it (manager) instead.",
   },
   swept_copy: {
     label: "Swept gift",

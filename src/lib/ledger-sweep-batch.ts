@@ -18,8 +18,8 @@
  * Imports ./ledger-audit (admin-only audit writer): NEVER import this module
  * from src/app/members, src/app/api/members or src/lib/financial-report-*.
  *
- * Approve / reject / co-sign of a batch go through decideTransaction() and
- * cosignTransaction(); nothing here writes a decision column.
+ * A batch always posts (DECISION-130); over the notice threshold the board is
+ * emailed once after the commit. Nothing here writes a decision column.
  */
 
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
@@ -40,7 +40,8 @@ import { easternDateString } from "@/lib/eastern-date";
 import { fundBalanceCents } from "@/lib/ledger";
 import { classifyDecisionGroup, displayDeciderName } from "@/lib/ledger-approval";
 import { lockDecisionGroup } from "@/lib/ledger-board-decision";
-import { notifyPendingApprovers } from "@/lib/ledger-approval-notify";
+import { notifyBoardOfLargePayment } from "@/lib/ledger-large-payment-notice";
+import { exceedsNoticeThreshold } from "@/lib/ledger-board-notice";
 import { recordLedgerAudit, recordLedgerAuditNote } from "@/lib/ledger-audit";
 import {
   SWEEP_BATCH_VOIDED_AUDIT_ACTION,
@@ -452,7 +453,7 @@ export async function evaluateSweepBatch(
 
   const settings = await getSettings();
   const thresholdCents = settings.disbApprovalThresholdCents;
-  const status: "posted" | "pending" = totalCents > thresholdCents ? "pending" : "posted";
+  const willNotifyBoard = exceedsNoticeThreshold(totalCents, thresholdCents);
 
   const fiscalYears = sortedUnique([
     getFiscalYear(new Date(input.sweepDate + "T00:00:00")),
@@ -487,7 +488,7 @@ export async function evaluateSweepBatch(
     count,
     tier,
     needsReason: tier === "manage",
-    status,
+    willNotifyBoard,
     thresholdCents,
     fiscalYears,
     sentStatementMonths,
@@ -631,6 +632,7 @@ export async function createSweepBatch(
   };
 
   let outcome: { ok: true; response: SweepBatchCreatedResponse } | SweepFailure;
+  let thresholdCents = 0; // read by the evaluator inside the transaction
   try {
     outcome = await db.transaction(async (tx) => {
       const evaluation = await evaluateSweepBatch(tx, evalInput, {
@@ -650,6 +652,7 @@ export async function createSweepBatch(
         return sweepFailure(409, "rows_refused", funds.labels, { rows: refusals });
       }
       const summary = evaluation.response;
+      thresholdCents = summary.thresholdCents;
       if (summary.count === 0) return sweepFailure(400, "no_rows", funds.labels);
       if (summary.tier === "manage" && !actor.callerCanManage) {
         return sweepFailure(403, "manage_required", funds.labels);
@@ -696,7 +699,7 @@ export async function createSweepBatch(
           memo: sweepLegMemo(summary.count),
           transferGroupId,
           boardMinute: input.boardMinute,
-          status: summary.status,
+          status: "posted",
           recordedByUserId: actor.userId,
         })
         .returning({ id: ledgerTransactions.id });
@@ -722,7 +725,7 @@ export async function createSweepBatch(
             foundationFundId: funds.dest.id,
             destBankAccountId: input.destBankAccountId,
             boardMinute: input.boardMinute,
-            status: summary.status,
+            status: "posted",
             recordedByUserId: actor.userId,
           },
         ),
@@ -745,14 +748,14 @@ export async function createSweepBatch(
           legId,
           count: summary.count,
           totalCents: summary.totalCents,
-          status: summary.status,
+          status: "posted",
           sweepDate: input.sweepDate,
           tier: summary.tier,
           fiscalYears: summary.fiscalYears,
           sentStatementMonths: summary.sentStatementMonths.map((m) => m.month),
         },
         details:
-          `Itemized sweep of ${summary.count} ${summary.count === 1 ? "gift" : "gifts"} created (${summary.status}).` +
+          `Itemized sweep of ${summary.count} ${summary.count === 1 ? "gift" : "gifts"} created.` +
           (input.priorYearReason ? ` Prior-year reason: ${input.priorYearReason}` : ""),
       });
 
@@ -762,7 +765,7 @@ export async function createSweepBatch(
           legId,
           transferGroupId,
           copyIds: evaluation.accepted.map((r) => copyBySource.get(r.preview.sourceId) as string),
-          status: summary.status,
+          boardNotice: "not_needed" as const,
           totalCents: summary.totalCents,
           count: summary.count,
         },
@@ -784,21 +787,21 @@ export async function createSweepBatch(
     throw error;
   }
 
-  if (outcome.ok && outcome.response.status === "pending") {
-    const amountDollars = (outcome.response.totalCents / 100).toFixed(2);
-    try {
-      // Count only: no party and no memo ever reach the approvers (A8).
-      await notifyPendingApprovers({
-        noun: "sweep",
-        subject: `Sweep pending your approval — $${amountDollars}`,
-        amountDollars,
-        txnDate: input.sweepDate,
-        reviewTxnId: outcome.response.legId,
-        batch: { count: outcome.response.count },
-      });
-    } catch (error) {
-      console.error("[Ledger email] Sweep batch approver notification failed:", error);
-    }
+  if (outcome.ok) {
+    // After the commit, awaited, isolated (never throws). The body carries a
+    // count, totals, date and fund names only: no donor, party or memo exists in
+    // the notifier's sweep_batch input type.
+    outcome.response.boardNotice = await notifyBoardOfLargePayment(
+      {
+        kind: "sweep_batch",
+        sourceFundId: funds.source.id,
+        destFundId: funds.dest.id,
+        totalCents: outcome.response.totalCents,
+        count: outcome.response.count,
+        sweepDate: input.sweepDate,
+      },
+      { thresholdCents, recordedByUserId: actor.userId },
+    );
   }
   return outcome;
 }
@@ -887,7 +890,7 @@ function voidBlock(
  * Void a batch: delete the copies, then the leg (RESTRICT forces that order),
  * and write the `sweep_batch_voided` correction audit in the same transaction.
  * Refuses an approved, reconciled, matched, receipted, prior-year or filed
- * batch, and a pending one (reject it instead). The route gates on
+ * batch, and a batch left pending before approvals were retired. The route gates on
  * `ledger.manage`; `reason` arrives normalized.
  */
 export async function voidSweepBatch(
@@ -908,7 +911,7 @@ export async function voidSweepBatch(
     const { leg, copies } = group;
     const copyIds = copies.map((c) => c.id);
 
-    if (leg.status === "pending") return voidBlock(409, "pending_use_reject", labels);
+    if (leg.status === "pending") return voidBlock(409, "pending_legacy", labels);
     if (leg.status === "rejected") return voidBlock(409, "already_rejected", labels);
     if (leg.approvedAt !== null) return voidBlock(409, "approved", labels);
     if (locked.some((r) => r.reconciled || r.reconciledSessionId !== null)) {

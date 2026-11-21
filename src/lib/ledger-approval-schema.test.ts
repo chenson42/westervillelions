@@ -124,3 +124,18 @@ describe("migration 0112 (ledger_txn_cosigns)", () => {
     expect(text).not.toMatch(/\bINSERT\b|\bUPDATE\b|\bDELETE\s+FROM\b/i);
   });
 });
+
+describe("DECISION-130: the retired approval data stays defined in schema.ts", () => {
+  // `drizzle-kit push --force` drops whatever schema.ts omits. Removing these
+  // definitions would destroy the co-sign history and the decision columns on the
+  // next deploy; dropping them is a separate, board-visible decision (B-159).
+  it("keeps ledger_txn_cosigns", () => {
+    expect(getTableConfig(ledgerTxnCosigns).name).toBe("ledger_txn_cosigns");
+  });
+  it("keeps the five decision columns on ledger_transactions", () => {
+    const names = getTableConfig(ledgerTransactions).columns.map((c) => c.name);
+    for (const col of ["approved_by_user_id", "approved_at", "board_minute", "rejection_reason", "rejected_by_user_id", "rejected_at"]) {
+      expect(names).toContain(col);
+    }
+  });
+});

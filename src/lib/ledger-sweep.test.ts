@@ -281,7 +281,7 @@ describe("buildSweepCopy", () => {
     foundationFundId: U(9),
     destBankAccountId: U(6),
     boardMinute: "Minute 4",
-    status: "pending",
+    status: "posted",
     recordedByUserId: U(3),
   };
 
@@ -300,7 +300,7 @@ describe("buildSweepCopy", () => {
       paymentMethod: "zeffy",
       donorId: U(7),
       boardMinute: "Minute 4",
-      status: "pending",
+      status: "posted",
       recordedByUserId: U(3),
       sweptFromTxnId: U(2),
       sweepLegTxnId: U(8),
@@ -438,7 +438,7 @@ describe("the three copy records are exhaustive and fund-name aware", () => {
     "manage_required", "rows_refused", "rows_claimed", "total_mismatch", "total_too_large", "use_sweep_batch",
   ];
   const voidCodes: SweepVoidBlock[] = [
-    "not_found", "not_a_sweep", "pending_use_reject", "already_rejected", "approved", "reconciled", "matched",
+    "not_found", "not_a_sweep", "pending_legacy", "already_rejected", "approved", "reconciled", "matched",
     "receipt_sent", "prior_fiscal_year", "period_filed",
   ];
 
@@ -453,6 +453,12 @@ describe("the three copy records are exhaustive and fund-name aware", () => {
       expect(v.message.length).toBeGreaterThan(10);
       expect(v.nextStep.length).toBeGreaterThan(5);
     }
+  });
+
+  it("the legacy pending-void copy points at no screen that exists (DECISION-130)", () => {
+    const v = SWEEP_VOID_BLOCK_COPY.pending_legacy(DEFAULT_FUND_LABELS);
+    expect(`${v.message} ${v.nextStep}`).not.toMatch(/Reject it|Approvals page/);
+    expect(v.nextStep).toMatch(/site administrator/);
   });
 
   it("two codes that exist in two unions get their own sentence in each context (A3)", () => {
@@ -608,7 +614,8 @@ describe("Increment 2b carrier copy and helpers", () => {
     expect(sweepBatchNextStep("approved")).toMatch(/correcting entry/);
     expect(sweepBatchNextStep("approved")).not.toMatch(/void it/i);
     expect(sweepBatchNextStep("posted")).toMatch(/void/i);
-    expect(sweepBatchNextStep("pending")).toMatch(/Reject/);
+    expect(sweepBatchNextStep("pending")).toMatch(/before approvals were retired/);
+    expect(sweepBatchNextStep("pending")).not.toMatch(/Approvals/);
     expect(sweepBatchNextStep("rejected")).toMatch(/record/);
   });
 
@@ -617,13 +624,13 @@ describe("Increment 2b carrier copy and helpers", () => {
     const batch = (state: SweepBatchState, count: number): SweepRowBadge => ({ kind: "batch", legId: L, sweepDate: "2026-10-19", state, count });
     expect(sweepChipLabel(batch("posted", 3), renamed)).toBe("Sweep of 3 gifts to the Foundation");
     expect(sweepChipLabel(batch("posted", 1), renamed)).toBe("Sweep of 1 gift to the Foundation");
-    expect(sweepChipLabel(batch("pending", 3), renamed)).toBe("Sweep of 3 gifts to the Foundation (pending approval)");
+    expect(sweepChipLabel(batch("pending", 3), renamed)).toBe("Sweep of 3 gifts to the Foundation (pending)");
     expect(sweepChipLabel(batch("approved", 3), renamed)).toBe("Sweep of 3 gifts to the Foundation (approved)");
     expect(sweepChipLabel({ kind: "copy", legId: L, sweepDate: "2026-10-19", state: "posted" }, renamed)).toBe(
       "Swept from Community Money on October 19, 2026",
     );
     expect(sweepChipLabel({ kind: "copy", legId: L, sweepDate: "2026-10-19", state: "pending" }, renamed)).toBe(
-      "Swept from Community Money on October 19, 2026 (pending approval)",
+      "Swept from Community Money on October 19, 2026 (pending)",
     );
     expect(sweepChipLabel({ kind: "source", legId: L, sweepDate: "2026-01-05", state: "approved" }, renamed)).toBe(
       "Swept to the Foundation on January 5, 2026 (approved)",

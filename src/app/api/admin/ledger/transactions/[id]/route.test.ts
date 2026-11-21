@@ -789,7 +789,7 @@ describe("PATCH .../[id] — itemized sweep locks", () => {
 
   it.each([
     ["posted", { status: "posted", approvedAt: null }, /Void it/, /before it is approved/],
-    ["pending", { status: "pending", approvedAt: null }, /Reject it from Approvals/, /void it before/i],
+    ["pending", { status: "pending", approvedAt: null }, /before approvals were retired/, /void it before/i],
     ["approved", { status: "posted", approvedAt: new Date("2026-10-20T00:00:00Z") }, /correcting entry/, /void it/i],
   ])("the leg's refusal follows the batch's state (%s), never telling an approved batch to be voided", async (_state, over, yes, no) => {
     mockDbState.existing = { ...LEG_TXN, ...over };

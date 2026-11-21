@@ -50,7 +50,10 @@
  * can no longer influence the fund lookup by supplying an entityId).
  * Direction is decided by checkTransferDirection() (src/lib/ledger-transfer-policy.ts) —
  * deny-by-default; blocked directions 403 with a specific policy reason.
- * Response 201: { id: string (the expense-leg id); transferGroupId: string; derivedFiscalYear: number; status: 'posted' | 'pending' }
+ * Response 201: { id: string (the expense-leg id); transferGroupId: string; derivedFiscalYear: number; boardNotice: "not_needed" | "queued" | "failed" (BoardNoticeResult, ledger-board-notice.ts) }
+ * An expense response is { id, derivedFiscalYear, boardNotice }. Every row posts at once; when
+ * the amount is more than the large payment notice threshold one email goes to the board after
+ * the write commits (DECISION-130). `boardNotice` is shown to the recorder and never stored.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -64,7 +67,7 @@ import { getFiscalYear } from "@/lib/fiscal-year";
 import { isUuid } from "@/lib/utils";
 import { getSettings, getBudgetLineForLinkValidation, donorExists } from "@/lib/ledger-queries";
 import { getFundLabels } from "@/lib/ledger-fund-labels-queries";
-import { notifyPendingApprovers } from "@/lib/ledger-approval-notify";
+import { notifyBoardOfLargePayment } from "@/lib/ledger-large-payment-notice";
 import { normalizeCheckNumber } from "@/lib/ledger";
 import { RECEIPT_KEY_REGEX } from "@/lib/receipt-storage";
 import { checkTransferDirection } from "@/lib/ledger-transfer-policy";
@@ -361,14 +364,9 @@ export async function POST(request: NextRequest) {
       validatedBudgetLineId = line.id;
     }
 
-    // Derive status SERVER-SIDE — ignore any client-supplied `status` field.
-    // inc2: expense over disbApprovalThresholdCents → 'pending'; transfers always 'posted'.
-    // NEVER trust client input for status (adversarial pass from Phase 3 design).
+    // Every row posts at once; a client-supplied `status` is ignored (nothing to supply).
+    // The threshold only decides whether the board is emailed after the write (DECISION-130).
     const settings = await getSettings();
-    const derivedStatus: "pending" | "posted" =
-      flow === "expense" && amountCents > settings.disbApprovalThresholdCents
-        ? "pending"
-        : "posted";
 
     // Insert
     const [txn] = await db
@@ -390,28 +388,30 @@ export async function POST(request: NextRequest) {
         receiptStorageKey: receiptStorageKey?.trim() ?? null,
         budgetLineId: validatedBudgetLineId,
         donorId: validatedDonorId,
-        status: derivedStatus,
+        status: "posted",
         recordedByUserId: session.user.id,
       })
       .returning({ id: ledgerTransactions.id });
 
-    // E-1: Notify LEDGER_APPROVE holders when a disbursement is pending
-    // approval. Best effort and isolated: notifyPendingApprovers() never
-    // throws and logs its own failure (ledger-approval-notify.ts).
-    if (derivedStatus === "pending") {
-      const amountDollars = (amountCents / 100).toFixed(2);
-      await notifyPendingApprovers({
-        noun: "disbursement",
-        subject: `Disbursement pending your approval — $${amountDollars}`,
-        amountDollars,
-        txnDate,
-        party: typeof party === "string" ? party.trim() : null,
-        memo: typeof memo === "string" ? memo.trim() : null,
-        reviewTxnId: txn.id,
-      });
-    }
+    // Best effort and isolated: the notifier never throws, runs after the insert
+    // committed, and decides the threshold itself (ledger-large-payment-notice.ts).
+    // Only money going out notifies: income (a donation) never does.
+    const boardNotice: "not_needed" | "queued" | "failed" =
+      flow === "expense"
+        ? await notifyBoardOfLargePayment(
+            {
+              kind: "expense",
+              fundId,
+              amountCents,
+              txnDate,
+              party: typeof party === "string" ? party.trim() : null,
+              memo: typeof memo === "string" ? memo.trim() : null,
+            },
+            { thresholdCents: settings.disbApprovalThresholdCents, recordedByUserId: session.user.id },
+          )
+        : "not_needed";
 
-    return NextResponse.json({ id: txn.id, derivedFiscalYear, status: derivedStatus }, { status: 201 });
+    return NextResponse.json({ id: txn.id, derivedFiscalYear, boardNotice }, { status: 201 });
   } catch (error) {
     console.error("Error creating ledger transaction:", error);
     return NextResponse.json({ error: "Failed to create transaction" }, { status: 500 });
@@ -574,14 +574,10 @@ async function handleTransfer(
   const transferGroupId = crypto.randomUUID();
   const cleanMemo = memo && typeof memo === "string" ? memo.trim() || null : null;
 
-  // Over-threshold approval gate, applied ONCE to the pair (DECISION-058) —
-  // closes the "transfers always post" gap. Both legs carry the same
-  // amountCents by construction, so one derivation covers both.
+  // Both legs post at once; the threshold only decides the board notice (DECISION-130).
   const settings = await getSettings();
-  const derivedStatus: "pending" | "posted" =
-    (amountCents as number) > settings.disbApprovalThresholdCents ? "pending" : "posted";
 
-  // Atomic two-row insert (DECISION-016, extended by DECISION-058)
+  // Atomic two-row insert (DECISION-016)
   const insertedLegs = await db.transaction(async (tx) => {
     return tx.insert(ledgerTransactions).values([
       {
@@ -596,7 +592,7 @@ async function handleTransfer(
         memo: cleanMemo,
         bankAccountId: sourceBankAccountId,
         boardMinute: null,
-        status: derivedStatus,
+        status: "posted",
         recordedByUserId: userId,
       },
       {
@@ -611,37 +607,33 @@ async function handleTransfer(
         memo: cleanMemo,
         bankAccountId: destBankAccountId,
         boardMinute: null,
-        status: derivedStatus,
+        status: "posted",
         recordedByUserId: userId,
       },
     ]).returning({ id: ledgerTransactions.id, flow: ledgerTransactions.flow });
   });
-  // The expense (source) leg's id is the row the Approvals page lists and the
-  // deep link targets. Absent only if the insert returned nothing usable; the
-  // email then falls back to the plain Approvals URL (the link is a courtesy).
+  // The expense (source) leg's id; absent only if the insert returned nothing usable.
   const expenseLegId = insertedLegs?.find((r) => r.flow === "expense")?.id;
 
-  // E-1: Notify LEDGER_APPROVE holders when a Transfer pair is pending
-  // approval. Best effort and isolated (ledger-approval-notify.ts).
-  if (derivedStatus === "pending") {
-    const amountDollars = ((amountCents as number) / 100).toFixed(2);
-    await notifyPendingApprovers({
-      noun: "transfer",
-      subject: `Transfer pending your approval — $${amountDollars}`,
-      amountDollars,
+  // One notice for the pair, after the transaction committed (never one per leg).
+  const boardNotice = await notifyBoardOfLargePayment(
+    {
+      kind: "transfer",
+      sourceFundId,
+      destFundId,
+      amountCents: amountCents as number,
       txnDate,
-      party: null,
       memo: cleanMemo,
-      reviewTxnId: expenseLegId,
-    });
-  }
+    },
+    { thresholdCents: settings.disbApprovalThresholdCents, recordedByUserId: userId },
+  );
 
   return NextResponse.json(
     {
       ...(expenseLegId ? { id: expenseLegId } : {}),
       transferGroupId,
       derivedFiscalYear,
-      status: derivedStatus,
+      boardNotice,
     },
     { status: 201 },
   );

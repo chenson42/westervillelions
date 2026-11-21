@@ -154,7 +154,7 @@ function FundCard({ report }: { report: FundReport }) {
         {/* Pending encumbered */}
         {report.pendingExpenseCents > 0 && (
           <div className="flex items-center justify-between text-xs text-yellow-700 bg-yellow-50 rounded-lg px-3 py-2">
-            <span>Encumbered (pending approval)</span>
+            <span>Encumbered (pending)</span>
             <span className="font-semibold tabular-nums">
               -{formatDollars(report.pendingExpenseCents)}
             </span>

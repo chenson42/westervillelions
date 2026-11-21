@@ -51,7 +51,7 @@ describe("Treasury guide fund labels", () => {
       "Sweeping to the Foundation",
       "Held back",
       "amount that reached the bank",
-      "individual gifts cannot be decided separately",
+      "Board notice",
       "An approved batch cannot be voided",
       "Record a correcting entry on each book",
       "already handled",

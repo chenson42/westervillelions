@@ -67,7 +67,7 @@ export const FEATURES = {
   LEDGER_VIEW: "ledger.view",
   LEDGER_RECORD: "ledger.record",
   LEDGER_MANAGE: "ledger.manage",
-  LEDGER_APPROVE: "ledger.approve",  // inc2: approve/reject pending disbursements; budget approve/unlock (no longer gates reimbursements, DECISION-106)
+  LEDGER_APPROVE: "ledger.approve",  // budget approve/unlock only (no longer gates disbursements or reimbursements; DECISION-106, DECISION-130)
   LEDGER_REPORT_SEND: "ledger.report_send",  // Send the monthly financial statement to the board (DECISION-100)
 
   // Budget permissions (Budget Committee role) — additive to LEDGER_MANAGE/
@@ -234,7 +234,7 @@ export const FEATURE_DESCRIPTIONS: Record<FeatureName, string> = {
   [FEATURES.LEDGER_RECORD]: "Record, edit, and delete ledger transactions",
   [FEATURES.LEDGER_MANAGE]:
     "Manage ledger structure and corrections: reopen or discard reconciliations, move or delete settled entries, categories, settings, receipt waivers, compliance filings, fund names and opening balances, donor deletion, and acknowledgment letter templates",
-  [FEATURES.LEDGER_APPROVE]: "Approve and reject pending disbursements, and approve or unlock budgets",
+  [FEATURES.LEDGER_APPROVE]: "Approve or unlock budgets",
   [FEATURES.LEDGER_REPORT_SEND]: "Send the monthly financial statement to the board",
 
   [FEATURES.BUDGET_VIEW]: "View budgets",
@@ -426,13 +426,6 @@ export const ADMIN_NAVIGATION: AdminNavGroup[] = [
           FEATURES.LEDGER_MANAGE,
           FEATURES.LEDGER_APPROVE,
         ],
-      },
-      {
-        name: "Approvals",
-        href: "/admin/ledger/approvals",
-        icon: "✅",
-        keywords: ["disbursements", "pending", "authorize", "spending", "board"],
-        requiredFeature: FEATURES.LEDGER_APPROVE,
       },
       {
         name: "Budgeting",

@@ -51,9 +51,9 @@ function getGuardrailRows(labels: FundLabels): GuardrailRow[] {
     whatToDo: "Attach a receipt to each flagged expense, or record a waiver if one genuinely can't be obtained.",
   },
   {
-    title: "Disbursements pending board approval",
+    title: "Older pending disbursements",
     severity: "warn",
-    whatToDo: "Review the Approvals queue — these amounts are excluded from posted balances until approved.",
+    whatToDo: "Contact the site administrator; these amounts are excluded from posted balances.",
   },
   {
     title: "Unreconciled transactions from prior months",

@@ -34,8 +34,8 @@ export default function SettingsSection({ settings, labels }: SettingsSectionPro
 
       <ul className="mt-4 space-y-3 text-sm text-gray-700 list-disc pl-5">
         <li>
-          <span className="font-semibold">Disbursement approval threshold</span> — expenses at or
-          above this amount require board approval before they post.
+          <span className="font-semibold">Large payment notice threshold</span> — the board@ group
+          is emailed when a payment of more than this amount is recorded. Nothing waits for approval.
         </li>
         <li>
           <span className="font-semibold">Reserve warning threshold</span> — the Reserves Below
@@ -62,7 +62,7 @@ export default function SettingsSection({ settings, labels }: SettingsSectionPro
       {settings ? (
         <dl className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
           <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
-            <dt className="text-gray-500">Disbursement approval threshold</dt>
+            <dt className="text-gray-500">Large payment notice threshold</dt>
             <dd className="font-semibold text-gray-900">{formatDollars(settings.disbApprovalThresholdCents)}</dd>
           </div>
           <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">

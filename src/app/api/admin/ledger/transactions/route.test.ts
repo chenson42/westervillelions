@@ -9,8 +9,8 @@
  *   2. Full DECISION-058 coverage (Account-to-Account Transfers + Cross-
  *      Entity Sweep, docs/work-log/2026-07-29-ledger-account-transfers.md,
  *      Phase 3 "Unit tests to write" list) — directional allow-list
- *      enforcement, per-leg bank account persistence and the over-threshold
- *      pending gate applied to the pair. The single-amount Sweep was retired by
+ *      enforcement and per-leg bank account persistence. Every row posts at
+ *      once; the large payment board notice is DECISION-130 (section 3). The single-amount Sweep was retired by
  *      B-172 Increment 2b: it answers 400 use_sweep_batch (itemized batches are
  *      covered by ledger-sweep-batch.test.ts).
  *
@@ -51,7 +51,7 @@ vi.mock("@/lib/ledger-fund-labels-queries", () => ({
   })),
 }));
 vi.mock("@/lib/email", () => ({ sendEmail: vi.fn(), sendBulkMemberEmail: vi.fn() }));
-vi.mock("@/lib/board-positions", () => ({ resolveTreasurer: vi.fn() }));
+vi.mock("@/lib/ledger-large-payment-notice", () => ({ notifyBoardOfLargePayment: vi.fn() }));
 
 const { mockDbState } = vi.hoisted(() => ({
   mockDbState: {
@@ -63,6 +63,8 @@ const { mockDbState } = vi.hoisted(() => ({
     lastTransactionInsertValues: null as Record<string, unknown>[] | null,
     /** What the pair insert's .returning() yields; null = one expense and one income row. */
     txReturning: null as { id: string; flow: string }[] | null,
+    /** Order of 'insert' and 'notify' events, to prove the notice follows the write. */
+    events: [] as string[],
   },
 }));
 
@@ -85,6 +87,7 @@ vi.mock("@/lib/db", () => ({
     insert: vi.fn(() => ({
       values: (v: Record<string, unknown>) => {
         mockDbState.lastInsertValues = v;
+        mockDbState.events.push("insert");
         return { returning: () => Promise.resolve(mockDbState.insertReturning) };
       },
     })),
@@ -94,6 +97,7 @@ vi.mock("@/lib/db", () => ({
           values: (vals: Record<string, unknown>[] | Record<string, unknown>) => {
             const arr = Array.isArray(vals) ? vals : [vals];
             mockDbState.lastTransactionInsertValues = arr;
+            mockDbState.events.push("insert");
             const result = Promise.resolve(undefined) as Promise<undefined> & {
               returning: () => Promise<{ id: string; flow: string }[]>;
             };
@@ -116,7 +120,9 @@ import { auth } from "@/lib/auth";
 import { hasFeature } from "@/lib/permissions-server";
 import { getSettings, getEmailsForFeature, donorExists } from "@/lib/ledger-queries";
 import { sendBulkMemberEmail } from "@/lib/email";
-import { resolveTreasurer } from "@/lib/board-positions";
+import { notifyBoardOfLargePayment } from "@/lib/ledger-large-payment-notice";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { db } from "@/lib/db";
 import { SWEEP_ERROR_COPY } from "@/lib/ledger-sweep";
 import { DEFAULT_FUND_LABELS } from "@/lib/ledger-fund-labels";
@@ -187,9 +193,10 @@ beforeEach(() => {
   vi.mocked(db.insert).mockClear();
   vi.mocked(db.transaction).mockClear();
   vi.mocked(getEmailsForFeature).mockResolvedValue(["approver@example.com"]);
-  vi.mocked(resolveTreasurer).mockResolvedValue({ ok: false, reason: "test" } as never);
   vi.mocked(sendBulkMemberEmail).mockReset();
-  vi.mocked(sendBulkMemberEmail).mockResolvedValue(undefined as never);
+  vi.mocked(notifyBoardOfLargePayment).mockReset();
+  vi.mocked(notifyBoardOfLargePayment).mockResolvedValue("not_needed");
+  mockDbState.events = [];
   mockDbState.selectQueue = [];
   mockDbState.insertReturning = [{ id: "txn-1" }];
   mockDbState.lastTransactionInsertValues = null;
@@ -348,14 +355,15 @@ describe("POST /api/admin/ledger/transactions — Transfer/Sweep (DECISION-058)"
     },
   );
 
-  it("Account Transfer over threshold also routes both legs to 'pending' (closes the 'transfers always post' gap)", async () => {
+  it("Account Transfer over the notice threshold posts both legs at once (DECISION-130)", async () => {
     mockDbState.selectQueue.push([CLUB_ADMIN_FUND], [CLUB_ADMIN_CHECKING, CLUB_PETTY_CASH]);
 
     const res = await POST(makeRequest({ ...VALID_ACCOUNT_TRANSFER_BODY, amountCents: 50_000 }));
     const data = await res.json();
 
     expect(res.status).toBe(201);
-    expect(data.status).toBe("pending");
+    expect(data).not.toHaveProperty("status");
+    for (const leg of mockDbState.lastTransactionInsertValues!) expect(leg.status).toBe("posted");
   });
 
   it("each leg's bankAccountId matches its own request field, and they differ (per-leg account persistence)", async () => {
@@ -401,7 +409,7 @@ describe("POST /api/admin/ledger/transactions — Transfer/Sweep (DECISION-058)"
     const data = await res.json();
 
     expect(res.status).toBe(201);
-    expect(data.status).toBe("posted");
+    expect(data.boardNotice).toBe("not_needed");
     const [sourceLeg, destLeg] = mockDbState.lastTransactionInsertValues!;
     expect(sourceLeg.boardMinute).toBeNull();
     expect(destLeg.boardMinute).toBeNull();
@@ -535,119 +543,134 @@ describe("POST /api/admin/ledger/transactions — checkNumber normalizer (T1 pin
 });
 
 // ---------------------------------------------------------------------------
-// 3. Pending-approval notification (E-1): typed text is escaped
-//    (docs/work-log/2026-10-10-approvals-mobile-and-history.md, Increment 1)
+// 3. Large payment board notice (DECISION-130)
 // ---------------------------------------------------------------------------
 
-describe("POST /api/admin/ledger/transactions — pending approval email escaping", () => {
-  const XSS_PAYEE = "<img src=x onerror=1>";
-  const XSS_MEMO = "<script>alert(1)</script>";
-
-  function sentHtml(): string {
-    expect(sendBulkMemberEmail).toHaveBeenCalledTimes(1);
-    const arg = vi.mocked(sendBulkMemberEmail).mock.calls[0][0] as {
-      recipients: { to: string; html: string }[];
-    };
-    return arg.recipients[0].html;
-  }
-
-  it("over-threshold disbursement: payee and memo are HTML-escaped", async () => {
+describe("POST /api/admin/ledger/transactions — large payment notice", () => {
+  const normalQueue = () =>
     mockDbState.selectQueue.push(
       [{ id: "fund-1", kind: "administrative", entityId: "entity-1" }],
       [{ id: VALID_NORMAL_BODY.bankAccountId, entityId: "entity-1", isActive: true }],
     );
-    const res = await POST(
-      makeRequest({ ...VALID_NORMAL_BODY, amountCents: 50_000, party: XSS_PAYEE, memo: XSS_MEMO }),
-    );
-    expect(res.status).toBe(201);
-    const html = sentHtml();
-    expect(html).not.toContain("<img");
-    expect(html).not.toContain("<script>");
-    expect(html).toContain("&lt;img src=x onerror=1&gt;");
-    expect(html).toContain("&lt;script&gt;");
-    expect(html).toContain("<strong>Payee:</strong>");
-    expect(html).toContain("/admin/ledger/approvals");
-  });
-
-  it("over-threshold Transfer: memo is HTML-escaped and there is no Payee line", async () => {
-    mockDbState.selectQueue.push([CLUB_ADMIN_FUND], [CLUB_ADMIN_CHECKING, CLUB_PETTY_CASH]);
-    const res = await POST(
-      makeRequest({ ...VALID_ACCOUNT_TRANSFER_BODY, amountCents: 50_000, memo: XSS_MEMO }),
-    );
-    expect(res.status).toBe(201);
-    const html = sentHtml();
-    expect(html).not.toContain("<script>");
-    expect(html).toContain("&lt;script&gt;");
-    expect(html).not.toContain("Payee");
-  });
-});
-
-describe("POST /api/admin/ledger/transactions — review link and expense-leg id", () => {
-  function sentHtml(): string {
-    expect(sendBulkMemberEmail).toHaveBeenCalledTimes(1);
-    const arg = vi.mocked(sendBulkMemberEmail).mock.calls[0][0] as {
-      recipients: { to: string; html: string }[];
-    };
-    return arg.recipients[0].html;
-  }
-  const SENTENCE =
-    "Only one board approval is needed to post this. If a colleague has already approved it, the link will show who, and you can add your approval too.";
   const transferQueue = () =>
     mockDbState.selectQueue.push([CLUB_ADMIN_FUND], [CLUB_ADMIN_CHECKING, CLUB_PETTY_CASH]);
 
-  it("ordinary over-threshold email links to ?txn=<inserted id> and carries the sentence", async () => {
-    mockDbState.selectQueue.push(
-      [{ id: "fund-1", kind: "administrative", entityId: "entity-1" }],
-      [{ id: VALID_NORMAL_BODY.bankAccountId, entityId: "entity-1", isActive: true }],
-    );
-    const res = await POST(makeRequest({ ...VALID_NORMAL_BODY, amountCents: 50_000 }));
+  it("an expense inserts posted, then calls the notifier once after the insert with the settings threshold", async () => {
+    vi.mocked(notifyBoardOfLargePayment).mockImplementation(async () => {
+      mockDbState.events.push("notify");
+      return "queued";
+    });
+    normalQueue();
+    const res = await POST(makeRequest({ ...VALID_NORMAL_BODY, amountCents: 50_000, party: " Acme ", memo: "Rent" }));
+    const data = await res.json();
     expect(res.status).toBe(201);
-    expect(sentHtml()).toMatch(/href="[^"]*\/admin\/ledger\/approvals\?txn=txn-1"/);
-    expect(sentHtml()).toContain(SENTENCE);
+    expect(mockDbState.lastInsertValues).toMatchObject({ status: "posted" });
+    expect(mockDbState.lastInsertValues).not.toHaveProperty("approvedAt");
+    expect(mockDbState.events).toEqual(["insert", "notify"]);
+    expect(notifyBoardOfLargePayment).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyBoardOfLargePayment).mock.calls[0]).toEqual([
+      { kind: "expense", fundId: "fund-1", amountCents: 50_000, txnDate: "2026-07-29", party: "Acme", memo: "Rent" },
+      { thresholdCents: DISB_THRESHOLD_CENTS, recordedByUserId: "user-1" },
+    ]);
+    expect(data).toEqual({ id: "txn-1", derivedFiscalYear: expect.any(Number), boardNotice: "queued" });
+    expect(data).not.toHaveProperty("status");
   });
 
-  it("an over-threshold Transfer 201 carries the expense-leg id plus the existing fields; the email links to it", async () => {
+  it("should not notify the board of an income transaction over the threshold, because income is not a payment — regression for the unconditional notifier call", async () => {
+    mockDbState.selectQueue.push(
+      [{ id: "fund-1", kind: "charitable", entityId: "entity-1" }],
+      [{ id: VALID_NORMAL_BODY.bankAccountId, entityId: "entity-1", isActive: true }],
+    );
+
+    const res = await POST(makeRequest({ ...VALID_NORMAL_BODY, flow: "income", party: "Example Donor", amountCents: 50_000 }));
+
+    expect(res.status).toBe(201);
+    expect(notifyBoardOfLargePayment).not.toHaveBeenCalled();
+    expect((await res.json()).boardNotice).toBe("not_needed");
+  });
+
+  it("a failed notice still answers 201 with boardNotice 'failed'", async () => {
+    vi.mocked(notifyBoardOfLargePayment).mockResolvedValue("failed");
+    normalQueue();
+    const res = await POST(makeRequest({ ...VALID_NORMAL_BODY, amountCents: 50_000 }));
+    expect(res.status).toBe(201);
+    expect((await res.json()).boardNotice).toBe("failed");
+  });
+
+  it("an insert failure answers 500 and the notifier is never called", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(db.insert).mockImplementationOnce(() => {
+      throw new Error("insert failed");
+    });
+    normalQueue();
+    const res = await POST(makeRequest({ ...VALID_NORMAL_BODY, amountCents: 50_000 }));
+    expect(res.status).toBe(500);
+    expect(notifyBoardOfLargePayment).not.toHaveBeenCalled();
+  });
+
+  it("a client-supplied status is ignored", async () => {
+    normalQueue();
+    await POST(makeRequest({ ...VALID_NORMAL_BODY, amountCents: 50_000, status: "pending" }));
+    expect(mockDbState.lastInsertValues).toMatchObject({ status: "posted" });
+  });
+
+  it("a Transfer is ONE notifier call (not one per leg) after the pair insert, and the 201 carries the expense-leg id", async () => {
+    vi.mocked(notifyBoardOfLargePayment).mockImplementation(async () => {
+      mockDbState.events.push("notify");
+      return "queued";
+    });
     mockDbState.txReturning = [
       { id: "leg-income", flow: "income" },
       { id: "leg-expense", flow: "expense" },
     ];
     transferQueue();
-    const res = await POST(makeRequest({ ...VALID_ACCOUNT_TRANSFER_BODY, amountCents: 50_000 }));
+    const res = await POST(makeRequest({ ...VALID_ACCOUNT_TRANSFER_BODY, amountCents: 50_000, memo: "Move" }));
     const data = await res.json();
     expect(res.status).toBe(201);
-    expect(data).toMatchObject({ id: "leg-expense", status: "pending" });
+    expect(mockDbState.events).toEqual(["insert", "notify"]);
+    expect(notifyBoardOfLargePayment).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyBoardOfLargePayment).mock.calls[0]).toEqual([
+      {
+        kind: "transfer",
+        sourceFundId: CLUB_ADMIN_FUND.id,
+        destFundId: CLUB_ADMIN_FUND.id,
+        amountCents: 50_000,
+        txnDate: "2026-07-29",
+        memo: "Move",
+      },
+      { thresholdCents: DISB_THRESHOLD_CENTS, recordedByUserId: "user-1" },
+    ]);
+    expect(data).toMatchObject({ id: "leg-expense", boardNotice: "queued" });
     expect(typeof data.transferGroupId).toBe("string");
     expect(typeof data.derivedFiscalYear).toBe("number");
-    expect(sentHtml()).toMatch(/\/admin\/ledger\/approvals\?txn=leg-expense"/);
-    expect(sentHtml()).toContain(SENTENCE);
-    expect(vi.mocked(sendBulkMemberEmail).mock.calls[0][0]).toMatchObject({
-      subject: "Transfer pending your approval — $500.00",
-    });
+    expect(data).not.toHaveProperty("status");
   });
 
-  it("an under-threshold Transfer still returns the expense-leg id and sends no email", async () => {
-    mockDbState.selectQueue.push(
-      [CLUB_ADMIN_FUND],
-      [CLUB_ADMIN_CHECKING, CLUB_PETTY_CASH],
-    );
-    mockDbState.txReturning = [{ id: "leg-expense", flow: "expense" }, { id: "leg-income", flow: "income" }];
-    const res = await POST(makeRequest(VALID_ACCOUNT_TRANSFER_BODY));
-    const data = await res.json();
-    expect(res.status).toBe(201);
-    expect(data.id).toBe("leg-expense");
-    expect(sendBulkMemberEmail).not.toHaveBeenCalled();
-  });
-
-  it("with no expense row returned, the link is the plain Approvals URL and the send still happens", async () => {
+  it("with no expense row returned the 201 has no id and the notice still goes", async () => {
     mockDbState.txReturning = [];
     transferQueue();
     const res = await POST(makeRequest({ ...VALID_ACCOUNT_TRANSFER_BODY, amountCents: 50_000 }));
     const data = await res.json();
     expect(res.status).toBe(201);
     expect(data).not.toHaveProperty("id");
-    expect(data.status).toBe("pending");
-    expect(sentHtml()).toMatch(/href="[^"]*\/admin\/ledger\/approvals"/);
-    expect(sentHtml()).not.toContain("?txn=");
+    expect(notifyBoardOfLargePayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("a validation failure never calls the notifier", async () => {
+    const res = await POST(makeRequest({ ...VALID_NORMAL_BODY, amountCents: -5 }));
+    expect(res.status).toBe(400);
+    expect(notifyBoardOfLargePayment).not.toHaveBeenCalled();
+  });
+
+  it("source scan: no pending status, no derivedStatus, no approver notifier, and no threshold comparison in the route", () => {
+    const src = readFileSync(join(__dirname, "route.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:])\/\/.*$/gm, "$1");
+    expect(src).not.toMatch(/derivedStatus/);
+    expect(src).not.toMatch(/["']pending["']/);
+    expect(src).not.toContain("notifyPendingApprovers");
+    expect(src).not.toMatch(/>\s*settings\.disbApprovalThresholdCents/);
+    expect(src).not.toContain("sendBulkMemberEmail");
   });
 });
 

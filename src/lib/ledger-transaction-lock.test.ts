@@ -365,7 +365,7 @@ describe("sweep lock kinds (B-172 Inc 2a, ruling A6)", () => {
     const approved = sweepRefusal("sweep_batch", "split", { status: "posted", approvedAt: at }).error;
     const rejected = sweepRefusal("sweep_batch", "edit", { status: "rejected", approvedAt: null }).error;
     expect(posted).toMatch(/Void it/);
-    expect(pending).toMatch(/Reject it from Approvals/);
+    expect(pending).toMatch(/before approvals were retired/);
     expect(approved).toMatch(/correcting entry/);
     expect(approved).not.toMatch(/void/i);
     expect(rejected).toMatch(/kept as a record/);
@@ -373,7 +373,7 @@ describe("sweep lock kinds (B-172 Inc 2a, ruling A6)", () => {
     // the verb still follows the action
     expect(approved).toMatch(/cannot be split/);
     // no third argument keeps the generic sentence
-    expect(sweepRefusal("sweep_batch", "edit").error).toMatch(/before it is approved/);
+    expect(sweepRefusal("sweep_batch", "edit").error).toMatch(/Void the batch instead/);
     // copy and source are unchanged by a batch argument
     const batch = { status: "posted", approvedAt: at };
     expect(sweepRefusal("swept_copy", "edit", batch)).toEqual(sweepRefusal("swept_copy", "edit"));

@@ -119,7 +119,7 @@ vi.mock("@/lib/ledger-audit", () => ({
   recordLedgerAudit: mocks.recordLedgerAudit,
   recordLedgerAuditNote: mocks.recordLedgerAuditNote,
 }));
-vi.mock("@/lib/ledger-approval-notify", () => ({ notifyPendingApprovers: mocks.notify }));
+vi.mock("@/lib/ledger-large-payment-notice", () => ({ notifyBoardOfLargePayment: mocks.notify }));
 vi.mock("@/lib/ledger-queries", () => ({ getSettings: mocks.getSettings }));
 vi.mock("@/lib/ledger-fund-move-preview", () => ({
   findSentStatementMonth: mocks.findSentStatementMonth,
@@ -294,7 +294,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.recordLedgerAudit.mockResolvedValue(undefined);
   mocks.recordLedgerAuditNote.mockResolvedValue(undefined);
-  mocks.notify.mockResolvedValue(undefined);
+  mocks.notify.mockResolvedValue("not_needed");
   mocks.getSettings.mockResolvedValue({ disbApprovalThresholdCents: 10000 });
   mocks.findSentStatementMonth.mockResolvedValue(null);
   mocks.postedFundRows.mockResolvedValue([{ id: "x", flow: "income", amountCents: 1_000_000 }]);
@@ -484,11 +484,12 @@ describe("createSweepBatch", () => {
       legId: U(500),
       transferGroupId: leg.transferGroupId,
       copyIds: [U(602), U(601)], // aligned with the request order [U(2), U(1)]
-      status: "posted",
+      boardNotice: "not_needed",
       totalCents: 7000,
       count: 2,
     });
-    expect(mocks.notify).not.toHaveBeenCalled();
+    // The notifier decides the threshold itself, so it is called once per posted batch.
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
   });
 
   it("the leg takes no category when the Club has no Transfer to Foundation category (A1 fallback)", async () => {
@@ -498,19 +499,27 @@ describe("createSweepBatch", () => {
     expect((st.inserts[0].values as Record<string, unknown>).categoryId).toBeNull();
   });
 
-  it("status is pending iff the total is strictly above the threshold (an equal total posts)", async () => {
-    seedCreate({ sources: [gift(1, { amountCents: 10000 })] }, [[U(601), U(1)]]);
-    const equal = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 10000 }, record, NOW);
-    expect(equal.ok && equal.response.status).toBe("posted");
-    expect(mocks.notify).not.toHaveBeenCalled();
-
-    st.inserts = [];
+  it("every batch posts, whatever the total: leg and copies are posted, none carries an approval stamp (DECISION-130)", async () => {
     seedCreate({ sources: [gift(1, { amountCents: 10001 })] }, [[U(601), U(1)]]);
     const above = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 10001 }, record, NOW);
-    expect(above.ok && above.response.status).toBe("pending");
+    expect(above.ok).toBe(true);
     const copy = (st.inserts[1].values as Record<string, unknown>[])[0];
-    expect(copy.status).toBe("pending");
-    expect((st.inserts[0].values as Record<string, unknown>).status).toBe("pending");
+    expect(copy.status).toBe("posted");
+    const leg = st.inserts[0].values as Record<string, unknown>;
+    expect(leg.status).toBe("posted");
+    for (const row of [copy, leg]) {
+      expect(row).not.toHaveProperty("approvedAt");
+      expect(row).not.toHaveProperty("approvedByUserId");
+    }
+  });
+
+  it("preview willNotifyBoard flips exactly at threshold + 1 (an equal total does not notify)", async () => {
+    seedPreview({ sources: [gift(1, { amountCents: 10000 })] });
+    const equal = await previewSweepBatch({ ...base, sourceIds: [U(1)], bankAmountCents: 10000 }, { callerCanManage: false }, NOW);
+    expect(equal.ok && equal.response.willNotifyBoard).toBe(false);
+    seedPreview({ sources: [gift(1, { amountCents: 10001 })] });
+    const above = await previewSweepBatch({ ...base, sourceIds: [U(1)], bankAmountCents: 10001 }, { callerCanManage: false }, NOW);
+    expect(above.ok && above.response.willNotifyBoard).toBe(true);
   });
 
   it("the total is derived from the locked rows: a mismatch is a 400 naming both numbers and writes nothing", async () => {
@@ -642,23 +651,32 @@ describe("createSweepBatch", () => {
     expect(st.rolledBack).toBe(1);
     expect(st.committed).toBe(0);
     expect(st.inserts).toEqual([]);
-    expect(mocks.notify).not.toHaveBeenCalled();
+    // Only the first (committed) batch notified; the rolled-back one never did.
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
   });
 
-  it("a pending batch notifies the approvers with a count and no party or memo; a throwing notifier never fails the 201", async () => {
+  it("a posted batch calls the notifier once after the commit with count, total, date and funds only; the result is the response's boardNotice", async () => {
     seedCreate({ sources: [gift(1, { amountCents: 20000 })] }, [[U(601), U(1)]]);
-    mocks.notify.mockRejectedValueOnce(new Error("mail down"));
-    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.notify.mockResolvedValueOnce("queued");
     const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 20000 }, record, NOW);
     expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.response.boardNotice).toBe("queued");
+    expect(st.committed).toBe(1);
     expect(mocks.notify).toHaveBeenCalledTimes(1);
-    const notice = mocks.notify.mock.calls[0][0];
-    expect(notice).toMatchObject({ noun: "sweep", amountDollars: "200.00", txnDate: "2026-10-19", reviewTxnId: U(500), batch: { count: 1 } });
-    expect(notice).not.toHaveProperty("party");
-    expect(notice).not.toHaveProperty("memo");
+    const [notice, ctx] = mocks.notify.mock.calls[0];
+    expect(notice).toMatchObject({ kind: "sweep_batch", totalCents: 20000, count: 1, sweepDate: "2026-10-19" });
+    expect(Object.keys(notice).sort()).toEqual(["count", "destFundId", "kind", "sourceFundId", "sweepDate", "totalCents"]);
+    expect(ctx).toMatchObject({ thresholdCents: 10000, recordedByUserId: record.userId });
     expect(JSON.stringify(notice)).not.toContain("Test Donor");
-    expect(spy).toHaveBeenCalled();
-    spy.mockRestore();
+  });
+
+  it("a failed notice does not fail or roll back the batch", async () => {
+    seedCreate({ sources: [gift(1, { amountCents: 20000 })] }, [[U(601), U(1)]]);
+    mocks.notify.mockResolvedValueOnce("failed");
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 20000 }, record, NOW);
+    expect(r.ok && r.response.boardNotice).toBe("failed");
+    expect(st.committed).toBe(1);
   });
 
   it("refuses without opening a transaction when the direction or a bank account is wrong", async () => {
@@ -728,7 +746,7 @@ describe("previewSweepBatch details", () => {
     expect(r.response.needsReason).toBe(true);
     expect(r.response.sentStatementMonths).toEqual([{ month: "2026-10", addsCents: 30000 }]);
     expect(r.response.fiscalYears).toEqual([2025, 2026]);
-    expect(r.response.status).toBe("pending");
+    expect(r.response.willNotifyBoard).toBe(true);
     expect(r.response.thresholdCents).toBe(10000);
     expect(r.response.typedBankAmountCents).toBe(35500);
     expect(r.response.differenceCents).toBe(500);
@@ -885,7 +903,7 @@ describe("voidSweepBatch", () => {
   });
 
   const blocks: Array<[string, () => void, string]> = [
-    ["pending_use_reject", () => seedVoid([leg({ status: "pending" }), copy(601), copy(602)]), "pending_use_reject"],
+    ["pending_legacy", () => seedVoid([leg({ status: "pending" }), copy(601), copy(602)]), "pending_legacy"],
     ["already_rejected", () => seedVoid([leg({ status: "rejected" }), copy(601), copy(602)]), "already_rejected"],
     ["approved", () => seedVoid([leg({ approvedAt: new Date("2026-10-19") }), copy(601), copy(602)]), "approved"],
     ["reconciled (a copy)", () => seedVoid([leg(), copy(601, { reconciled: true }), copy(602)]), "reconciled"],
@@ -918,7 +936,7 @@ describe("voidSweepBatch", () => {
 
   it("covers every SweepVoidBlock the route can answer", () => {
     const codes = new Set(blocks.map(([, , c]) => c));
-    for (const c of ["pending_use_reject", "already_rejected", "approved", "reconciled", "matched", "receipt_sent", "prior_fiscal_year", "period_filed"]) {
+    for (const c of ["pending_legacy", "already_rejected", "approved", "reconciled", "matched", "receipt_sent", "prior_fiscal_year", "period_filed"]) {
       expect(codes.has(c)).toBe(true);
     }
   });

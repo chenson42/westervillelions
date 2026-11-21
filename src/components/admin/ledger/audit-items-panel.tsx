@@ -30,28 +30,21 @@ interface AuditItemsPanelProps {
   guardrailFlags: EntityTaggedGuardrailFlag[];
   syncStaleTxnsTotal: number;
   unreconciledPriorMonthTotal: number;
-  canApprove: boolean;
-  pendingCount: number;
 }
 
 /**
  * "State of the books" panel — merged, entity-tagged guardrail flags from
- * both entities, plus sync-stale/unreconciled counts and (approvers only)
- * the pending-approvals count. Ledger Dashboard, DECISION-031/032.
+ * both entities, plus sync-stale/unreconciled counts. Ledger Dashboard, DECISION-031/032.
  */
 export default function AuditItemsPanel({
   guardrailFlags,
   syncStaleTxnsTotal,
   unreconciledPriorMonthTotal,
-  canApprove,
-  pendingCount,
 }: AuditItemsPanelProps) {
-  const showPending = canApprove && pendingCount > 0;
   const isClean =
     guardrailFlags.length === 0 &&
     syncStaleTxnsTotal === 0 &&
-    unreconciledPriorMonthTotal === 0 &&
-    !showPending;
+    unreconciledPriorMonthTotal === 0;
 
   return (
     <div>
@@ -63,30 +56,6 @@ export default function AuditItemsPanel({
         </div>
       ) : (
         <div className="space-y-4">
-          {showPending && (
-            <Link
-              href="/admin/ledger/approvals"
-              className="flex items-center justify-between rounded-2xl bg-white shadow-sm px-5 py-3 hover:shadow-md transition focus:outline-none focus:ring-2 focus:ring-lions-blue"
-            >
-              <span className="text-sm font-medium text-gray-900 flex items-center gap-2">
-                Pending Approvals
-                <span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 rounded-full bg-yellow-400 text-yellow-900 text-xs font-bold px-1">
-                  {pendingCount}
-                </span>
-              </span>
-              <svg
-                className="h-4 w-4 text-gray-400 flex-shrink-0"
-                fill="none"
-                viewBox="0 0 24 24"
-                strokeWidth="1.5"
-                stroke="currentColor"
-                aria-hidden="true"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-              </svg>
-            </Link>
-          )}
-
           {syncStaleTxnsTotal > 0 && (
             <div className="rounded-2xl bg-white shadow-sm px-5 py-3 flex items-center justify-between">
               <span className="text-sm font-medium text-gray-900">

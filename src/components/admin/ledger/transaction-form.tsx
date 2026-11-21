@@ -14,6 +14,7 @@ import type { BudgetLineOption } from "@/lib/ledger-queries";
 import { getFiscalYear } from "@/lib/fiscal-year";
 import { CHECK_NUMBER_MAX_LEN, pickDefaultBankAccount } from "@/lib/ledger";
 import { buildFundLabels } from "@/lib/ledger-fund-labels";
+import { boardNoticeToast, type BoardNoticeResult } from "@/lib/ledger-board-notice";
 import { describeMirrorHint, type MirrorProjection } from "@/lib/ledger-category-mirror";
 
 // Convenience type for a partial transaction used when editing
@@ -457,10 +458,12 @@ export default function TransactionForm({
 
       const data = await res.json();
       const fyNote = data.derivedFiscalYear ? ` (FY${data.derivedFiscalYear})` : "";
-      if (!isEdit && data.status === "pending") {
-        toast.success(`Submitted${fyNote} — awaiting board approval (over the disbursement threshold).`);
-      } else {
-        toast.success(isEdit ? "Transaction updated." : `Transaction recorded${fyNote}.`);
+      toast.success(isEdit ? "Transaction updated." : `Transaction recorded${fyNote}.`);
+      if (!isEdit) {
+        // DECISION-130: nothing waits for approval; the server says whether it emailed the board.
+        const notice = boardNoticeToast(data.boardNotice as BoardNoticeResult);
+        if (notice.level === "info" && notice.text) toast(notice.text);
+        else if (notice.level === "warning" && notice.text) toast.warning(notice.text, { duration: 15000 });
       }
       // B-30/DECISION-061: the server auto-cleared a now-stale budget-line
       // link (the edit moved the transaction's date/category out of range

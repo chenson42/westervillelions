@@ -99,7 +99,7 @@ export default async function AdminLedgerSettingsPage() {
       {/* Info note */}
       <div className="rounded-2xl bg-blue-50 border border-blue-100 p-4">
         <p className="text-sm text-blue-800">
-          <span className="font-semibold">Note:</span> The disbursement approval threshold and
+          <span className="font-semibold">Note:</span> The large payment notice threshold and
           reserve warning threshold directly affect the guardrails shown on the Ledger Overview page.
           The philanthropy visibility setting will affect the member impact dashboard in a future
           increment.

@@ -1,8 +1,8 @@
 /**
  * PATCH /api/admin/ledger/settings — gate, validation, no-op, and the
  * same-transaction `ledger_settings_updated` audit row (DECISION-115). The
- * disbursement approval threshold gates the recorder's own large spend, which
- * is why a change to it is recorded. The mock `db.transaction` discards staged
+ * large payment notice threshold decides which payments email the board
+ * (DECISION-130), which is why a change to it is recorded. The mock `db.transaction` discards staged
  * writes when the callback throws.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -141,5 +141,17 @@ describe("PATCH /api/admin/ledger/settings", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).settings).toMatchObject({ id: "settings-1" });
     expect(state.committed).toEqual([]);
+  });
+
+  it("accepts no recipient: a boardEmail or recipient field writes nothing (DECISION-130)", async () => {
+    const res = await PATCH(makeRequest({ boardEmail: "x@example.com", recipient: "y@example.com", to: "z@example.com" }));
+
+    expect(res.status).toBe(400);
+    expect(state.committed).toEqual([]);
+
+    const mixed = await PATCH(makeRequest({ disbApprovalThresholdCents: 50000, boardEmail: "x@example.com" }));
+    expect(mixed.status).toBe(200);
+    expect(state.committed[0].values).not.toHaveProperty("boardEmail");
+    expect(JSON.stringify(state.committed)).not.toContain("example.com");
   });
 });

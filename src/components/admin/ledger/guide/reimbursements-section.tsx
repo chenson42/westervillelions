@@ -4,28 +4,24 @@ const linkClass =
   "text-lions-blue hover:underline focus:outline-none focus:ring-2 focus:ring-lions-blue rounded";
 
 /**
- * Reimbursements & Approvals (guide §5 — full-surface).
+ * Reimbursements (guide §5 — full-surface).
  *
  * Reimbursements need no board approval (DECISION-106): the treasurer — or any
  * other holder of the Record permission — reviews, then pays or rejects; the
- * board reviews paid requests afterward. The Approvals queue is for
- * disbursements over the threshold and transfers only.
- *
- * Also flags the Approvals page's stricter gate (LEDGER_APPROVE alone, via
- * hasFeature, not hasAnyFeature) — a real exception worth naming since it's
- * stricter than every other Ledger subpage including this guide itself.
+ * board reviews paid requests afterward. A paid reimbursement over the
+ * large payment notice threshold also emails board@ once (DECISION-130).
  */
 export default function ReimbursementsSection() {
   return (
     <section id="reimbursements" className="bg-white rounded-2xl shadow-sm overflow-hidden p-6">
-      <h2 className="text-xl font-bold text-gray-900">Reimbursements &amp; Approvals</h2>
+      <h2 className="text-xl font-bold text-gray-900">Reimbursements</h2>
       <p className="mt-2 text-sm text-gray-700">
         Members submit expense-reimbursement requests, which move through a simple pipeline:{" "}
         <span className="font-semibold">submitted</span> &rarr;{" "}
         <span className="font-semibold">paid</span> (or <span className="font-semibold">rejected</span>).
         There is no board approval step. The treasurer, or anyone else who holds the Record
         permission, reviews the receipt, then either marks the request paid &mdash; which posts
-        the expense straight to the fund ledger, outside the approval threshold &mdash; or rejects
+        the expense straight to the fund ledger &mdash; or rejects
         it with a reason.
       </p>
       <p className="mt-3 text-sm text-gray-700">
@@ -53,35 +49,17 @@ export default function ReimbursementsSection() {
         least two people with that permission.
       </p>
       <p className="mt-3 text-sm text-gray-700">
-        The <span className="font-semibold">Approvals</span> queue is for disbursements over the
-        approval threshold and transfers only &mdash; not reimbursements. Pending amounts there are
-        excluded from posted fund balances until a board approver acts on them.
-      </p>
-      <p className="mt-3 text-sm text-gray-700">
-        The Approvals page also has a <span className="font-semibold">Recently decided</span> tab
-        listing the last 25 decisions, with who recorded and who decided each. After an entry
-        posts, other board members can add their approval from there or from the email link;
-        that is a record only and does not change the books.
+        A reimbursement you mark paid for more than the large payment notice threshold also emails
+        the board@ group once.
       </p>
       <p className="mt-3 text-sm text-gray-700">
         Requests the board approved under the old process still appear under{" "}
         <span className="font-semibold">Approved (legacy)</span> while any remain, and can be paid or
         rejected like any other.
       </p>
-      <div className="mt-4 rounded-2xl bg-blue-50 border border-blue-100 p-4">
-        <p className="text-sm text-blue-800">
-          <span className="font-semibold">Note:</span> the Approvals page is gated more strictly
-          than every other Ledger page — it requires the Approve permission specifically, not any
-          Ledger permission. A board member who can view and record transactions but doesn&rsquo;t
-          hold the Approve permission won&rsquo;t be able to open it.
-        </p>
-      </div>
       <p className="mt-4 text-sm space-x-4">
         <Link href="/admin/ledger/reimbursements" className={linkClass}>
           Open Reimbursements &rarr;
-        </Link>
-        <Link href="/admin/ledger/approvals" className={linkClass}>
-          Open Approvals &rarr;
         </Link>
       </p>
     </section>

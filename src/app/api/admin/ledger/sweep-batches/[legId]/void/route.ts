@@ -10,7 +10,7 @@
  * Request: { reason: string } (10 to 500 characters; do not type a donor's
  * name). 200 SweepVoidResponse. 400 { code: "reason_required" }; 404
  * not_found | not_a_sweep; 409 { error, code: SweepVoidBlock } for
- * pending_use_reject | already_rejected | approved | reconciled | matched |
+ * pending_legacy | already_rejected | approved | reconciled | matched |
  * receipt_sent | prior_fiscal_year | period_filed.
  */
 

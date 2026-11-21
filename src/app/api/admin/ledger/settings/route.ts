@@ -18,8 +18,10 @@
  * Audited (DECISION-115): when at least one value actually changes, ONE
  * `ledger_settings_updated` ledger_audit_log row (changed keys, old and new) is
  * written in the same transaction, so a change with no audit row cannot commit.
- * The disbursement approval threshold gates the recorder's own large spend,
- * which is why this is recorded. A PATCH that changes nothing writes nothing.
+ * The disbApprovalThresholdCents setting (labelled "Large payment notice
+ * threshold") decides which payments email the board (DECISION-130), which is
+ * why a change is recorded. No recipient is accepted: the notice goes to the
+ * BOARD_EMAIL constant only. A PATCH that changes nothing writes nothing.
  * The row has no reader yet.
  *
  * Response 200: { settings: LedgerSettings }

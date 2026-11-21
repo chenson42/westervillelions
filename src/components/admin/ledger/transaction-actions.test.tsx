@@ -313,7 +313,6 @@ describe("no native dialogs", () => {
       "sweep-row-chip.tsx",
       "sweep-batch-summary.tsx",
       "reconciliation-match-picker.tsx",
-      "approve-dialog.tsx",
       "reject-dialog.tsx",
       "correct-reimbursement-dialog.tsx",
       "reconciliation-create-from-bank-line-dialog.tsx",

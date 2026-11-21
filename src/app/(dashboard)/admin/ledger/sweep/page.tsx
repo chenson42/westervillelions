@@ -108,7 +108,6 @@ export default async function AdminLedgerSweepPage({
         links={{
           sourceRegister: registerHref(funds.source.entityId, funds.source.id, sourceFunds),
           destRegister: registerHref(funds.dest.entityId, funds.dest.id, destFunds),
-          approvals: "/admin/ledger/approvals",
         }}
       />
     </div>

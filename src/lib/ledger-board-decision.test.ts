@@ -3,74 +3,23 @@ import type { SQL } from "drizzle-orm";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { PgDialect } from "drizzle-orm/pg-core";
-import {
-  boardApprovalPredicate,
-  boardDecisionPredicate,
-  lockDecisionGroup,
-} from "./ledger-board-decision";
+import { lockDecisionGroup } from "./ledger-board-decision";
 
 const dialect = new PgDialect();
-const render = (q: ReturnType<typeof boardDecisionPredicate>) => {
-  const r = dialect.sqlToQuery(q);
-  return { text: r.sql.toLowerCase(), params: r.params };
-};
 const root = join(__dirname);
 const strip = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
-describe("boardDecisionPredicate", () => {
-  const { text, params } = render(boardDecisionPredicate());
-  it("covers expense, rejected, and the posted half", () => {
-    expect(text).toContain('"flow" = $');
-    expect(params).toContain("expense");
-    expect(params).toContain("rejected");
-    expect(params).toContain("posted");
-    expect(text).toContain('"approved_at" is not null');
-    expect(text).toContain('"board_minute" is not null');
-  });
-  it("excludes reimbursement-derived rows", () => {
-    expect(text).toContain("not exists");
-    expect(text).toContain("ledger_reimbursements");
-    expect(text).toContain("status\" = 'paid'");
-  });
-  it("is keyed on approved_at, never the approver id", () => {
-    expect(text).not.toContain("approved_by_user_id");
-  });
-});
-
-describe("boardApprovalPredicate", () => {
-  const { text, params } = render(boardApprovalPredicate());
-  it("is the posted half plus expense, without the rejected branch", () => {
-    expect(params).toContain("expense");
-    expect(params).toContain("posted");
-    expect(params).not.toContain("rejected");
-    expect(text).toContain('"approved_at" is not null');
-    expect(text).toContain("not exists");
-  });
-});
-
-describe("single definition and boundaries", () => {
+describe("module boundaries", () => {
   const src = strip(readFileSync(join(root, "ledger-board-decision.ts"), "utf8"));
-  it("states approved_at, board_minute and paidReimbursementExists( once each", () => {
-    expect(src.match(/approvedAt/g)).toHaveLength(1);
-    expect(src.match(/boardMinute/g)).toHaveLength(1);
-    expect(src.match(/paidReimbursementExists\(/g)).toHaveLength(1);
-  });
   it("has no runtime @/lib/db import", () => {
-    // `import type { db }` (the executor type) is allowed; a runtime import is not.
     const runtime = src.split("\n").filter((l) => /from\s+["']@\/lib\/db["']/.test(l) && !/^\s*import\s+type\b/.test(l));
     expect(runtime).toEqual([]);
   });
-  it("is not redefined in the approval queries module (R9)", () => {
-    const file = join(root, "ledger-approval-queries.ts");
-    let q: string;
-    try {
-      q = strip(readFileSync(file, "utf8"));
-    } catch {
-      return; // module lands in a later step of the same delivery
-    }
-    expect(q).not.toContain("paidReimbursementExists(");
-    expect(q).toContain("boardDecisionPredicate(");
+  it("no longer carries the board-decision predicates (DECISION-130)", () => {
+    expect(src).not.toContain("boardDecisionPredicate");
+    expect(src).not.toContain("boardApprovalPredicate");
+    expect(src).not.toContain("approvedAt");
   });
 });
 
@@ -149,27 +98,6 @@ describe("lockDecisionGroup", () => {
     const rows = [{ id: "a" }, { id: "b" }];
     const { tx } = fakeTx(rows);
     expect(await lockDecisionGroup(tx, ID, "share")).toEqual(rows);
-  });
-});
-
-describe("R9 source scan (co-sign and queries modules)", () => {
-  const read = (f: string) => {
-    try {
-      return strip(readFileSync(join(root, f), "utf8"));
-    } catch {
-      return null;
-    }
-  };
-  it("ledger-cosign.ts uses boardApprovalPredicate( and not paidReimbursementExists(", () => {
-    const src = read("ledger-cosign.ts");
-    expect(src).not.toBeNull();
-    expect(src).toContain("boardApprovalPredicate(");
-    expect(src).not.toContain("paidReimbursementExists(");
-  });
-  it("ledger-approval-queries.ts keeps boardDecisionPredicate( and no paidReimbursementExists(", () => {
-    const src = read("ledger-approval-queries.ts");
-    expect(src).toContain("boardDecisionPredicate(");
-    expect(src).not.toContain("paidReimbursementExists(");
   });
 });
 

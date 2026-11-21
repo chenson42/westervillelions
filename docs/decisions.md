@@ -28,6 +28,31 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ---
 
+## DECISION-130: A large payment notifies the board by email instead of waiting for approval; the approval and co-sign surfaces are removed and their data kept
+
+**Status:** Proposed (filed at Phase 3, 2026-11-21; promote to Resolved at Phase 6 after re-reading each factual sentence against QA's "Established" list). Supersedes DECISION-117 in full; DECISION-116 items 1, 3 and 4 (items 2 and 5 stay in force); DECISION-058's over-threshold approval gate and approve/reject pair rule; DECISION-126 item 3 and its over-threshold-waits clause. Extends DECISION-106. Relies on DECISION-082, 099 item 4, 102/103, 114.
+**Date:** 2026-11-21
+**Design:** `docs/work-log/2026-11-21-large-payment-notification.md` (Phase 1 analyst, Phase 2 architect R1 to R8, Phase 3 tech-lead).
+
+**Context:** Since DECISION-058 an expense, Transfer or Sweep over `disbApprovalThresholdCents` sat `pending` until one `ledger.approve` holder posted it, with later co-signs (117) and an itemized-sweep decision group (126). On 2026-11-21 the user asked to drop the approval requirement and instead send a notification to `board@westervillelions.org` when a large payment is made; expenses, transfers and sweeps all stop going pending, the Approvals page and nav entry go now, and the recipient is `board@` only. No board vote or minute: approved by Chris Henson on 2026-11-21 as the user's decision. Reimbursements already post with no board step (DECISION-106).
+
+**Decision:**
+1. **No payment waits.** Every expense, Transfer/Sweep pair and itemized sweep batch inserts `posted`; no code path produces `pending` (source-scan-tested on the four write sites). `pending` stays a legal status that existing rows may hold; the register, the guardrail, reports and the lock table still render and exclude it from posted balances, with copy that points at no removed screen.
+2. **One decision, one notice.** `exceedsNoticeThreshold(amountCents, thresholdCents)` in the client-safe `ledger-board-notice.ts` is the only `>` (strictly greater; 0 notifies on every payment). `notifyBoardOfLargePayment()` in `ledger-large-payment-notice.ts` is the only code that sends: after the write commits, one `sendEmail()` to the `BOARD_EMAIL` constant, never an address from input, no cc, no bulk path. Sites: expense, Transfer/Sweep pair (one message), itemized sweep batch (count, total, date and fund names only; the input type has no party, memo or donor), and a paid reimbursement over the threshold. **Only money going out notifies:** income never emails the board. The first QA pass reproduced a large donation notifying (the transactions route called the notifier for every created row); the fix is a `flow === "expense"` guard at the call site, and the notifier input union has no income kind, so no other caller can reach it with income (regression test in the route's unit tests and a Phase 5 e2e case). Out of scope: expenses created from a bank line, split children, dues, and amount edits after posting (a residual measured, not assumed, at Phase 5 check L3).
+3. **Best effort, isolated, visible.** The notifier never throws and logs with `console.error`; it returns `not_needed | queued | failed`, carried as a non-persistent `boardNotice` in the 201/200 bodies so the recorder's toast (and the sweep builder's result card) can say so. `queued` includes a `blocked_non_production` queue row; copy says "queued" and "emailed", never "delivered". Nothing records that a notice was sent, so this is not a durable-claim path (DECISION-102/103); adding such a record would trigger that exception.
+4. **Escaped, header-safe.** The body is built in `email-compose.ts`; every free-text field (payee, memo, fund names, recorder name) goes through the one `escapeHtml`; the subject is built from integer cents only (`Large payment recorded - $X`); the recorder is shown by `displayDeciderName()`, never an email address. Wording: "recorded", "posted", "No approval is needed".
+5. **Surfaces removed, data and shared helpers kept.** Removed: the Approvals page, approve/reject/co-sign routes and libraries, `boardApprovalPredicate`/`boardDecisionPredicate`, `getPendingApprovals`, the dashboard pending badge, the nav entry (the proxy rule goes with it, DECISION-082), the approver email. Kept: `ledgerTxnCosigns` and every decision column in `schema.ts` (a `drizzle-kit push --force` would drop them otherwise), `lockDecisionGroup()` (void of a batch), `classifyDecisionGroup`, `displayDeciderName`, `BOARD_MINUTE_MAX_LEN`, `ledger.approve` (budget approve/unlock; description narrowed), `safeCallbackPath()`, `RejectReimbursementDialog`. No migration; `disbApprovalThresholdCents` keeps its name and is relabelled "Large payment notice threshold" (and now documented as "more than", which is what the code always did; the old "at or above" copy was wrong). `/admin/ledger/approvals[...]` is a 307 to `/admin/ledger` (measured at Phase 5 check L1: Next applies it before the proxy, signed out and signed in, with no sign-in bounce). **The 307 preserves the query string**: Next keeps it, so an old emailed `?txn=x` link lands on `/admin/ledger?txn=x`, where nothing reads the parameter (harmless). The design's earlier sentence that the query is dropped was wrong. The void-block code `pending_use_reject` becomes `pending_legacy`.
+6. **New rows carry no `approved_at`.** The stamp means a human approved; the unconditional `approvedAt` guards (DECISION-099 item 4, 106, 114) are unchanged, so existing approved rows stay locked and new large payments are recorder-editable until reconciled.
+7. **Deploy gate.** Leftover `pending` rows are decided in the current app before the push by a non-recorder `ledger.approve` holder; the count must be 0 before and after deploy. A straggler created by the old deployment is handled by instant rollback (safe because no migration ships and `schema.ts` is untouched), never by hand SQL or a "post leftovers" write path.
+
+**Rationale:** The control is replaced by a trace, as the user chose; the cheapest honest way is to stop writing `pending` and send one escaped message, and the cheapest safe removal is to delete write paths and surfaces while leaving the schema alone so rollback and history survive. Keeping the helpers other code still imports avoids breaking void, budgets and sign-in. Putting the threshold comparison in one pure function lets the sweep preview and the notifier agree by construction.
+
+**Consequences:** A recorder can post any amount, including to themselves, with only an email as a trace (the self-decision refusal is gone). Payments just under the threshold never notify. Whether a queued notice reaches the board in production is believed, unmeasured until the first real large payment after deploy (Phase 5 check L2 records the dev rate; the orchestrator reads the queue status after deploy). A recorder who does not read a `failed` warning leaves nobody told (believed rare, unmeasured). There is no reader for past board decisions (B-217 draft; dropping the table and columns stays B-159). Board members removed from the `board@` Google Group stop receiving notices.
+
+**Impact:** new `ledger-board-notice.ts` and `ledger-large-payment-notice.ts`; `email-compose.ts` builders replaced; `transactions/route.ts`, `reimbursements/[id]/route.ts`, `ledger-sweep-batch.ts`, the `ledger-sweep.ts` carrier, settings form/guide copy, `permissions.ts` (nav entry, `LEDGER_APPROVE` description), `next.config.ts` (two 307s), register/lock/guardrail/report copy; deletions per the work-log; CLAUDE.md edits per its Phase 3 list; release notes at ship.
+
+---
+
 ## DECISION-129: A Santa's Workshop session is cloned through the existing create path, with every uncopied field read from the source row on the server and written through an explicit column allowlist
 
 **Status:** Resolved (2026-11-04: clone shipped as v1.100.5, Phase 5 PASS, Phase 6 SHIP WITH NOTES; item 4 completed by v1.102.0, scenes Slice B). Item 6 stays believed, unmeasured until it is tried with a real Zeffy form.
@@ -111,7 +136,7 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ## DECISION-126: Itemized sweep: a batch is one Public Funds expense leg plus N Foundation copies; the leg's id is the batch's identity; elimination is by marker, not by changing the fund model
 
-**Status:** Resolved (2026-10-19, v1.100.0; promoted at the B-172-wide Phase 6 after each factual sentence was re-read against QA's Established list in the 2a and 2b work-logs; all ten items are delivered across Increments 1, 2a and 2b; items 1, 3, 4, 5, 6, 9 and 10 as amended below). Amendment trail: items 1, 3, 4, 5 and 6 amended 2026-10-19 by the Increment 2a Phase 3 confirmation (`docs/work-log/2026-10-17-itemized-sweep-inc2a-sweep-batch-core.md`, A1, A5, A6, A9, A10); items 6 and 9 further amended by the Increment 2b Phase 3 confirmation (`docs/work-log/2026-10-17-itemized-sweep-inc2b-sweep-batch-ui.md`, rulings B5 and B13); items 4, 9 and 10 amended at the Phase 6 re-read (2026-10-19), marked "(amended 2026-10-19, Phase 6)".
+**Status:** Resolved (2026-10-19, v1.100.0; promoted at the B-172-wide Phase 6 after each factual sentence was re-read against QA's Established list in the 2a and 2b work-logs; all ten items are delivered across Increments 1, 2a and 2b; items 1, 3, 4, 5, 6, 9 and 10 as amended below). Amendment trail: items 1, 3, 4, 5 and 6 amended 2026-10-19 by the Increment 2a Phase 3 confirmation (`docs/work-log/2026-10-17-itemized-sweep-inc2a-sweep-batch-core.md`, A1, A5, A6, A9, A10); items 6 and 9 further amended by the Increment 2b Phase 3 confirmation (`docs/work-log/2026-10-17-itemized-sweep-inc2b-sweep-batch-ui.md`, rulings B5 and B13); items 4, 9 and 10 amended at the Phase 6 re-read (2026-10-19), marked "(amended 2026-10-19, Phase 6)". **Item 3 and the over-threshold-waits-for-approval clause are superseded by DECISION-130 (Proposed, 2026-11-21); item 10 survives for historical rows; items 1, 2, 4 to 9 stand.**
 **Date:** 2026-10-17
 **Design:** `docs/work-log/2026-10-16-itemized-sweep-public-funds.md` (Phase 1 analyst, Phase 2 architect, Phase 3 tech-lead; increments in `2026-10-17-itemized-sweep-inc1-rename-and-mirrors.md`, `...-inc2a-sweep-batch-core.md`, `...-inc2b-sweep-batch-ui.md`). Amends DECISION-058 (the pair rule generalizes to a decision group), DECISION-116 item 3 and DECISION-117 item 5 (`lockDecisionPair()` becomes `lockDecisionGroup()`). Reads DECISION-082 (derive, never mark), 099 item 4 and 106 (the `approvedAt` guards stay unconditional), 109 and 112 (the two policies stay unmerged; Move's prior-year refusal is untouched), 114 (refuse what hides a sent statement, warn on what restates one), 116/117 (one decision write path).
 
@@ -366,7 +391,7 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ## DECISION-117: A second approval is an informational co-signature, never a control
 
-**Status:** Resolved (2026-10-10; item 5 amended by DECISION-126, Resolved; L9 pending, orchestrator, post-deploy)
+**Status:** Resolved (2026-10-10; item 5 amended by DECISION-126, Resolved; L9 pending, orchestrator, post-deploy) **Superseded in full by DECISION-130 (Proposed, 2026-11-21):** the co-sign surface, route and writer are removed; the `ledger_txn_cosigns` table and its rows are kept.
 **Date:** 2026-10-10
 **Design:** `docs/work-log/2026-10-10-approvals-mobile-and-history.md` (Phase 1 addendum analyst, Phase 2 addendum architect R8 to R15, Phase 3 addendum tech-lead, Increment 2b). Promoted from `Proposed` at Phase 6 of Increments 2a and 2b, after each factual sentence below was re-read against QA's "Established" list.
 
@@ -397,7 +422,7 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ## DECISION-116: Board-decision history keys on its own markers, never on the lock stamp; approve and reject are one race-safe helper; the sign-in callback has one guard
 
-**Status:** Resolved (item 1 amended by DECISION-117; item 3 amended by DECISION-126, Resolved; L2 pending, orchestrator, post-deploy; L4 believed, unmeasured, user run pending)
+**Status:** Resolved (item 1 amended by DECISION-117; item 3 amended by DECISION-126, Resolved; L2 pending, orchestrator, post-deploy; L4 believed, unmeasured, user run pending) **Items 1, 3 and 4 superseded by DECISION-130 (Proposed, 2026-11-21); items 2 and 5 (`safeCallbackPath`) remain in force.**
 **Date:** 2026-10-10
 **Design:** `docs/work-log/2026-10-10-approvals-mobile-and-history.md` (Phase 1 analyst, Phase 2 architect, Phase 3 tech-lead). Promoted from `Proposed` at Phase 6 of Increments 2a and 2b, after each factual sentence below was re-read against QA's "Established" list.
 
@@ -1053,7 +1078,7 @@ purging visit; and production's first real purge is on/after 2026-10-13 (oldest 
 
 **Treasurer confirmation 2026-10-02:** the September 2026 citation stands as written (no minute reference to add); no reimbursement ceiling for now — "we can tweak in the future" (B-84 remains the typo-guard consolidation only).
 
-**Status:** Resolved
+**Status:** Resolved **Extended by DECISION-130 (Proposed, 2026-11-21): a paid reimbursement over the threshold also notifies board@.**
 **Date:** 2026-10-01
 **Clarified 2026-10-02 by DECISION-114:** item 3 stands (the approval stamp IS the lock and no correction may null or change it). A paid reimbursement's bank account, category, date, method, check number and description can be corrected through the audited `/correct` route, and Mark Paid now captures the bank account and check number.
 
@@ -3573,7 +3598,7 @@ Phase 3 section.
 
 ## DECISION-058: Cross-Entity Sweep / Account-Transfer — directional allow-list isolated in a new pure `ledger-transfer-policy.ts`; extend `handleTransfer` rather than a new route; approve-route `boardMinute` becomes "required only if not already set"
 
-**Status:** Resolved (the pair rule, "a pair is exactly two legs", amended by DECISION-126 item 3, Resolved: a decision group is a single row, a pair or a sweep batch)
+**Status:** Resolved (the pair rule, "a pair is exactly two legs", amended by DECISION-126 item 3, Resolved: a decision group is a single row, a pair or a sweep batch) **The over-threshold approval gate and the approve/reject pair rule are superseded by DECISION-130 (Proposed, 2026-11-21); the directional allow-list and the board-minute-on-Sweep citation stand.**
 **Date:** 2026-07-29
 
 **Decision:** Ship the deny-by-default directional allow-list (`docs/work-log/2026-07-29-ledger-account-transfers.md`)

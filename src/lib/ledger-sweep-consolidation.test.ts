@@ -101,16 +101,13 @@ describe("member-surface firewall", () => {
 
   it("only the sweep routes and the read-only pages import ledger-sweep-batch from app code (B15)", () => {
     const importers = ALL.filter(({ file, text }) => file.startsWith("app/") && /["']@\/lib\/ledger-sweep-batch["']/.test(text)).map((f) => f.file);
-    const READ_PAGES = [
-      "app/(dashboard)/admin/ledger/sweep/page.tsx",
-      "app/(dashboard)/admin/ledger/approvals/page.tsx",
-    ];
+    const READ_PAGES = ["app/(dashboard)/admin/ledger/sweep/page.tsx"];
     expect(
       importers.every((f) => f.startsWith("app/api/admin/ledger/sweep-batches/") || READ_PAGES.includes(f)),
     ).toBe(true);
-    // Five routes plus the builder page (2b pass 1) and the Approvals page (2b pass 2): seven, no further.
-    expect(importers.length).toBe(7);
-    expect(READ_PAGES).toHaveLength(2);
+    // Five routes plus the builder page: six, no further (the Approvals page went with DECISION-130).
+    expect(importers.length).toBe(6);
+    expect(READ_PAGES).toHaveLength(1);
   });
 
   it("the builder page imports only named read exports from ledger-sweep-batch (B15)", () => {
@@ -122,22 +119,6 @@ describe("member-surface firewall", () => {
     for (const writer of ["createSweepBatch", "voidSweepBatch", "markSweepCloseouts", "unmarkSweepCloseouts"]) {
       expect(text).not.toContain(writer);
     }
-  });
-
-  it("the Approvals page imports only getSweepBatchDetail from ledger-sweep-batch and keeps its own gate (B15, B8)", () => {
-    const text = strip(read("app/(dashboard)/admin/ledger/approvals/page.tsx"));
-    const m = /import\s*\{([^}]*)\}\s*from\s*["']@\/lib\/ledger-sweep-batch["']/.exec(text);
-    expect(m).not.toBeNull();
-    expect(m![1].split(",").map((n) => n.trim()).filter(Boolean)).toEqual(["getSweepBatchDetail"]);
-    for (const writer of ["createSweepBatch", "voidSweepBatch", "markSweepCloseouts", "unmarkSweepCloseouts"]) {
-      expect(text).not.toContain(writer);
-    }
-    // Batch rows are read through getSweepBatchDetail, and the page keeps auth() then hasFeature().
-    expect(text).toContain("getSweepBatchDetail(db, p.id)");
-    expect(text.indexOf("await auth()")).toBeLessThan(text.indexOf("hasFeature("));
-    // One shared actions block for the card and the table (the xl bug class): the page mounts it once per rendering.
-    expect(text).toContain("<ApprovalCard");
-    expect(text).toContain("<ApprovalActions");
   });
 
   it("the register and donor pages read badges through ledger-sweep-link, never the batch module", () => {
@@ -199,7 +180,8 @@ describe("Increment 2b server additions", () => {
       expect(strip(read(rel))).not.toMatch(/maxDuration/);
     }
     const batch = strip(read("lib/ledger-sweep-batch.ts"));
-    expect(batch).toMatch(/await notifyPendingApprovers\(/);
+    expect(batch).toMatch(/await notifyBoardOfLargePayment\(/);
+    expect(batch).not.toMatch(/notifyPendingApprovers/);
     expect(batch).not.toMatch(/\bafter\(/);
   });
 
@@ -209,8 +191,55 @@ describe("Increment 2b server additions", () => {
   });
 });
 
-describe("no decision column and no second approval path", () => {
-  it("neither the carrier nor the batch module writes approval or rejection columns (batches post through decideTransaction)", () => {
+describe("no write path for the decision columns outside reimbursement stamping and budget approvals", () => {
+  // DECISION-130: nothing decides a disbursement any more, so no non-test file may
+  // write the decision columns except the paid-reimbursement stamp helper and the
+  // budget-approval routes. A new file that does fails here on purpose.
+  const DECISION_WRITERS = new Set<string>([
+    "app/api/admin/ledger/budget-approvals/route.ts", // budget approve/unlock (ledger.approve)
+    "app/api/admin/ledger/reimbursements/[id]/route.ts", // paid-reimbursement lock stamp
+    "lib/minutes-queries.ts", // meeting-minutes approval, unrelated to the Ledger
+  ]);
+
+  it("a whole-src scan finds only the allow-listed writers", () => {
+    const offenders: string[] = [];
+    for (const { file, text } of ALL) {
+      if (file === "lib/db/schema.ts") continue;
+      for (const call of writeCalls(text)) {
+        if (/\b(approvedAt|approvedByUserId|rejectedAt|rejectedByUserId|rejectionReason)\b/.test(call)) {
+          offenders.push(file);
+          break;
+        }
+      }
+    }
+    expect(offenders.filter((f) => !DECISION_WRITERS.has(f))).toEqual([]);
+  });
+
+  it("no write path produces a pending row: none of the sweep and disbursement write sites names it", () => {
+    for (const file of [
+      "app/api/admin/ledger/transactions/route.ts",
+      "lib/ledger-sweep-batch.ts",
+      "lib/ledger-sweep.ts",
+      "app/api/admin/ledger/reimbursements/[id]/route.ts",
+    ]) {
+      const text = ALL.find((f) => f.file === file)!.text;
+      expect(text, file).not.toMatch(/status:\s*["']pending["']/);
+      expect(text, file).not.toMatch(/derivedStatus/);
+    }
+  });
+
+  it("exactly three non-test files import the large payment notifier", () => {
+    const importers = ALL.filter(({ file, text }) => file !== "lib/ledger-large-payment-notice.ts" && /["']@\/lib\/ledger-large-payment-notice["']/.test(text))
+      .map((f) => f.file)
+      .sort();
+    expect(importers).toEqual([
+      "app/api/admin/ledger/reimbursements/[id]/route.ts",
+      "app/api/admin/ledger/transactions/route.ts",
+      "lib/ledger-sweep-batch.ts",
+    ]);
+  });
+
+  it("neither the carrier nor the batch module writes approval or rejection columns", () => {
     for (const file of ["lib/ledger-sweep.ts", "lib/ledger-sweep-batch.ts", "lib/ledger-sweep-gate.ts"]) {
       const text = ALL.find((f) => f.file === file)!.text;
       expect(text).not.toMatch(/\b(approvedAt|approvedByUserId|rejectedAt|rejectedByUserId|rejectionReason)\s*:/);
@@ -226,7 +255,7 @@ describe("no decision column and no second approval path", () => {
     expect(text).toContain("use_sweep_batch");
     expect(text).not.toContain("destCategoryId");
     expect(text).not.toContain("Public donations");
-    expect(text).not.toMatch(/noun:\s*"sweep"/);
+    expect(text).not.toMatch(/kind:\s*"sweep_batch"/);
   });
 
   it("the transfer policy and the fund-move policy stay separate modules (the move policy borrows only the FundRef type)", () => {

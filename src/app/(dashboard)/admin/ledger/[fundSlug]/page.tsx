@@ -306,13 +306,6 @@ export default async function AdminLedgerFundPage({
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
-          <Link
-            href={`/admin/ledger/approvals`}
-            className="border-2 border-lions-blue text-lions-blue px-4 py-2 rounded-lg text-sm font-semibold hover:bg-lions-blue/5 transition focus:outline-none focus:ring-2 focus:ring-lions-blue min-h-[44px] inline-flex items-center"
-          >
-            Approvals
-          </Link>
-
           {fund && (
             <Link
               href={`/admin/ledger/${fundSlug}/report?entity=${resolvedEntitySlug}&fy=${fiscalYear}`}
@@ -605,7 +598,7 @@ export default async function AdminLedgerFundPage({
                               ? "text-green-700"
                               : "text-gray-900"
                           }
-                          title={isPending ? "Not yet included in fund balance — pending approval" : undefined}
+                          title={isPending ? "Not yet included in fund balance. Recorded as pending before approvals were retired." : undefined}
                         >
                           {txn.flow === "income" ? "+" : "-"}{formatDollars(txn.amountCents)}
                         </span>

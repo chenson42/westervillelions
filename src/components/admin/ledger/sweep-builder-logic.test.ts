@@ -57,7 +57,7 @@ function preview(over: Partial<SweepPreviewResponse> = {}): SweepPreviewResponse
     count: 1,
     tier: "record",
     needsReason: false,
-    status: "posted",
+    willNotifyBoard: false,
     thresholdCents: 10000,
     fiscalYears: [2026],
     sentStatementMonths: [],
@@ -90,8 +90,8 @@ describe("sweepTierLine (B2)", () => {
     const posted = sweepTierLine(preview());
     expect(posted?.statusLine).toContain("posts right away");
     expect(posted?.tierLine).toBeNull();
-    const pending = sweepTierLine(preview({ status: "pending", tier: "manage", needsReason: true }));
-    expect(pending?.statusLine).toContain("goes to the board");
+    const pending = sweepTierLine(preview({ willNotifyBoard: true, tier: "manage", needsReason: true }));
+    expect(pending?.statusLine).toContain("the board is emailed");
     expect(pending?.tierLine).toContain("Manage Ledger");
   });
 });
@@ -120,8 +120,8 @@ describe("reviewSignature and reviewDrifted (B7)", () => {
     expect(reviewDrifted(preview(), preview({ totalCents: 5001 }))).toBe(true);
   });
 
-  it("a status flip drifts", () => {
-    expect(reviewDrifted(preview(), preview({ status: "pending" }))).toBe(true);
+  it("a notice flip drifts", () => {
+    expect(reviewDrifted(preview(), preview({ willNotifyBoard: true }))).toBe(true);
   });
 
   it("a new flag or warning drifts", () => {
@@ -204,7 +204,7 @@ describe("interpretCreateFailure (B6)", () => {
   const base = { priorAttempt: false, labels: LABELS };
 
   it("201 is created", () => {
-    const created = { legId: "leg", transferGroupId: "g", copyIds: [], status: "posted", totalCents: 1, count: 1 };
+    const created = { legId: "leg", transferGroupId: "g", copyIds: [], boardNotice: "not_needed", totalCents: 1, count: 1 };
     expect(interpretCreateFailure({ ...base, status: 201, body: created })).toEqual({ kind: "created", created });
   });
 
@@ -298,7 +298,7 @@ describe("createSweepPostController (B6, B7)", () => {
     bankAmountCents: 5000,
     boardMinute: "Motion",
   };
-  const created = { legId: "leg", transferGroupId: "g", copyIds: ["c"], status: "posted", totalCents: 5000, count: 1 };
+  const created = { legId: "leg", transferGroupId: "g", copyIds: ["c"], boardNotice: "not_needed", totalCents: 5000, count: 1 };
 
   function fakeFetch(handler: (url: string, n: number) => { status: number; body: unknown } | "throw") {
     let calls = 0;

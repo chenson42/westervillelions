@@ -57,7 +57,9 @@ vi.mock("@/lib/ledger-queries", () => ({
   getReimbursementWithMember: vi.fn(),
   getUserEmail: vi.fn(),
   getBudgetLineForLinkValidation: vi.fn(),
+  getSettings: vi.fn(),
 }));
+vi.mock("@/lib/ledger-large-payment-notice", () => ({ notifyBoardOfLargePayment: vi.fn() }));
 vi.mock("@/lib/email", () => ({ sendEmail: vi.fn() }));
 vi.mock("@/lib/board-positions", () => ({ resolveTreasurer: vi.fn() }));
 vi.mock("@/lib/email-compose", () => ({
@@ -74,7 +76,9 @@ import {
   getReimbursementWithMember,
   getUserEmail,
   getBudgetLineForLinkValidation,
+  getSettings,
 } from "@/lib/ledger-queries";
+import { notifyBoardOfLargePayment } from "@/lib/ledger-large-payment-notice";
 import { sendEmail } from "@/lib/email";
 import { resolveTreasurer } from "@/lib/board-positions";
 
@@ -156,6 +160,10 @@ beforeEach(() => {
   vi.mocked(getUserEmail).mockReset();
   vi.mocked(getUserEmail).mockResolvedValue("pat@example.com");
   vi.mocked(getBudgetLineForLinkValidation).mockReset();
+  vi.mocked(getSettings).mockReset();
+  vi.mocked(getSettings).mockResolvedValue({ disbApprovalThresholdCents: 2500 } as never);
+  vi.mocked(notifyBoardOfLargePayment).mockReset();
+  vi.mocked(notifyBoardOfLargePayment).mockResolvedValue("not_needed");
   vi.mocked(sendEmail).mockReset();
   vi.mocked(sendEmail).mockResolvedValue({ success: true } as never);
   vi.mocked(resolveTreasurer).mockReset();
@@ -238,7 +246,7 @@ describe("pay", () => {
     queueFundAndCategory();
     const res = await PATCH(req(payBody()), ctx);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ id: "r-1", ledgerTransactionId: "txn-1" });
+    expect(await res.json()).toEqual({ id: "r-1", ledgerTransactionId: "txn-1", boardNotice: "not_needed" });
     const txn = h.inserts[0];
     expect(txn.status).toBe("posted");
     expect(txn.approvedByUserId).toBe("u-pay");
@@ -387,6 +395,49 @@ describe("pay", () => {
     const res = await PATCH(req(payBody({ budgetLineId: "bl-1" })), ctx);
     expect(res.status).toBe(400);
     expect(h.transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("large payment notice (DECISION-130)", () => {
+  it("pay calls the notifier once after the transaction with the member's name as payee", async () => {
+    queueFundAndCategory();
+    vi.mocked(notifyBoardOfLargePayment).mockResolvedValue("queued");
+    const res = await PATCH(req(payBody({ note: "Supplies" })), ctx);
+    expect(res.status).toBe(200);
+    expect((await res.json()).boardNotice).toBe("queued");
+    expect(notifyBoardOfLargePayment).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(notifyBoardOfLargePayment).mock.calls[0]).toEqual([
+      { kind: "reimbursement", fundId: "fund-1", amountCents: 4500, txnDate: "2026-10-01", party: "Pat Member", memo: "Supplies" },
+      { thresholdCents: 2500, recordedByUserId: "u-pay" },
+    ]);
+    expect(h.inserts).toHaveLength(1); // the notice follows the committed write
+  });
+
+  it("a failing settings read after the commit does not fail the pay (200, boardNotice failed)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    queueFundAndCategory();
+    vi.mocked(getSettings).mockRejectedValue(new Error("settings down"));
+    const res = await PATCH(req(payBody()), ctx);
+    expect(res.status).toBe(200);
+    expect((await res.json()).boardNotice).toBe("failed");
+    expect(notifyBoardOfLargePayment).not.toHaveBeenCalled();
+  });
+
+  it("reject never calls the notifier", async () => {
+    const res = await PATCH(req({ action: "reject", reason: "No receipt" }), ctx);
+    expect(res.status).toBe(200);
+    expect(notifyBoardOfLargePayment).not.toHaveBeenCalled();
+  });
+
+  it("the double-pay 409 never calls the notifier", async () => {
+    queueFundAndCategory();
+    h.updateResults.push([]);
+    vi.mocked(getReimbursementWithMember)
+      .mockResolvedValueOnce(reimbRow() as never)
+      .mockResolvedValueOnce(reimbRow({ status: "paid" }) as never);
+    const res = await PATCH(req(payBody()), ctx);
+    expect(res.status).toBe(409);
+    expect(notifyBoardOfLargePayment).not.toHaveBeenCalled();
   });
 });
 

@@ -202,9 +202,8 @@ describe("single-spelling scan", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("notSweepCopy and sweepCopyPredicate are used (not re-spelled) by the pending-approvals query", () => {
+  it("sweptSourceHasSentReceipt is used (not re-spelled) by the receipt worklist query", () => {
     const q = readFileSync(join(root, "src/lib/ledger-queries.ts"), "utf8");
-    expect(q).toContain("notSweepCopy()");
     expect(q).toContain("sweptSourceHasSentReceipt(");
   });
 });

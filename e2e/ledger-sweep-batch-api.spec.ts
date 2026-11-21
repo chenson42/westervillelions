@@ -29,21 +29,24 @@ import { signInAsAdmin } from "./helpers/auth";
  *    expense row (sweep date, a fresh group, the generated memo).
  *  - the three lock kinds (leg, copy, source) refuse every edit except donor
  *    and memo on a copy, on a posted AND an approved batch.
- *  - approve stamps the LEG only; reject frees the sources; void refuses an
- *    approved or pending batch and deletes a posted one with an audit row that
- *    carries no party, memo or donor.
+ *  - a batch over the notice threshold posts at once like any other (DECISION-130:
+ *    leg and copies `posted`, no `approved_at`) and queues ONE board@ email; void
+ *    refuses a legacy-stamped (approved) or legacy-pending batch and deletes a
+ *    posted one (large ones included) with an audit row that carries no party,
+ *    memo or donor. The approve / reject / cosign routes 404.
  *  - the lump Transfer/Sweep route refuses a sweep (400 `use_sweep_batch`, no rows)
  *    and still posts a same-fund Transfer (B-172 Inc 2b).
  *  - a sweep date after today is refused by preview and create (`future_date`);
  *    a preview above INT4_MAX answers `canPost: false`.
- *  - the pending-batch approval email queues blocked, links `?txn=<leg id>`, carries
- *    the one-approval sentence and no party or memo (moved here from the L3 spec).
+ *  - the large-batch notice queues blocked to board@, carries the count and total, no
+ *    approval link and no party, memo or donor (DECISION-130).
  *
  * Fixtures are direct DB inserts on the dev DB (`DATABASE_URL`, never prod),
  * tagged "QATEST E2E Sweep Batch"; users are example.invalid. A pending batch
  * queues approver notification emails, which are `blocked_non_production`
  * outside production; they are deleted in cleanup (rows newer than the baseline
- * with the sweep subject). Serial, one worker: see playwright.config.ts.
+ * with the notice subject). An "approved" batch is a legacy shape, so the spec
+ * stamps the leg's `approvedAt` through its own DB access. Serial, one worker: see playwright.config.ts.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -123,7 +126,7 @@ async function cleanup(): Promise<void> {
   const queued = emailBaseline.length > 0
     ? await db.select({ id: emailQueue.id, subject: emailQueue.subject }).from(emailQueue).where(notInArray(emailQueue.id, emailBaseline))
     : [];
-  const ours = queued.filter((q) => q.subject.startsWith("Sweep pending your approval")).map((q) => q.id);
+  const ours = queued.filter((q) => q.subject.startsWith("Large payment recorded")).map((q) => q.id);
   if (ours.length > 0) await db.delete(emailQueue).where(inArray(emailQueue.id, ours));
 }
 
@@ -260,12 +263,14 @@ test.describe("sweep batch API (Increment 2a)", () => {
     const pre = await call("admin", "post", `${B}/preview`, { ...createBody(g.ids, g.total), boardMinute: undefined });
     expect(pre.status).toBe(200);
     expect(pre.body.totalCents).toBe(g.total);
-    expect(pre.body.status).toBe("posted");
+    expect(pre.body.willNotifyBoard, "a small batch is within the notice threshold").toBe(false);
+    expect(pre.body.status, "the preview no longer carries a status").toBeUndefined();
     expect(pre.body.canPost).toBe(true);
 
     const res = await call("admin", "post", B, createBody(g.ids, g.total));
     expect(res.status).toBe(201);
-    expect(res.body.status).toBe("posted");
+    expect(res.body.boardNotice).toBe("not_needed");
+    expect(res.body.status).toBeUndefined();
     expect(res.body.count).toBe(3);
     legIds.push(res.body.legId);
 
@@ -400,55 +405,71 @@ test.describe("sweep batch API (Increment 2a)", () => {
     legIds.push(again.body.legId);
   });
 
-  test("should hold a large batch pending, let a second user approve it with the leg stamped only, and then refuse to void it", async () => {
+  test("should post a large batch at once with leg and copies posted and unstamped, and still let a manager void it", async () => {
     const half = Math.ceil((thresholdCents + 12_345) / 2);
     const g = await gifts(2, half);
+    const pre = await call("admin", "post", `${B}/preview`, { ...createBody(g.ids, g.total), boardMinute: undefined });
+    expect(pre.status).toBe(200);
+    expect(pre.body.willNotifyBoard).toBe(true);
+
     const res = await call("admin", "post", B, createBody(g.ids, g.total));
+
     expect(res.status).toBe(201);
-    expect(res.body.status).toBe("pending");
+    expect(res.body.boardNotice).toBe("queued");
+    expect(res.body.status).toBeUndefined();
     const legId: string = res.body.legId;
-    legIds.push(legId);
-
-    expect((await call("admin", "post", `${B}/${legId}/void`, { reason: "QATEST void a pending batch" })).body.code).toBe("pending_use_reject");
-    const [copy] = await copiesOf(legId);
-    const onCopy = await call("approver", "post", `/api/admin/ledger/transactions/${copy.id}/approve`, { boardMinute: "x" });
-    expect([onCopy.status, onCopy.body.code]).toEqual([400, "decide_the_batch"]);
-    const self = await call("admin", "post", `/api/admin/ledger/transactions/${legId}/approve`, { boardMinute: "x" });
-    expect(self.status, "the recorder cannot approve their own batch").toBe(403);
-
-    const ok = await call("approver", "post", `/api/admin/ledger/transactions/${legId}/approve`, { boardMinute: `${TAG} approver minute` });
-    expect(ok.status).toBe(200);
     const leg = await row(legId);
     expect(leg.status).toBe("posted");
-    expect(leg.approvedAt).not.toBeNull();
+    expect(leg.approvedAt, "no approval stamp on a new row").toBeNull();
     for (const c of await copiesOf(legId)) {
       expect(c.status).toBe("posted");
-      expect(c.approvedAt, "a copy never carries the approval lock marker").toBeNull();
-      expect(c.boardMinute).toBe(`${TAG} approver minute`);
+      expect(c.approvedAt).toBeNull();
     }
+    const voided = await call("admin", "post", `${B}/${legId}/void`, { reason: "QATEST void of a large posted batch" });
+    expect(voided.status).toBe(200);
+    expect(voided.body).toMatchObject({ voided: true, copiesRemoved: 2 });
+    expect(await row(legId)).toBeUndefined();
+  });
+
+  test("should refuse to void a legacy-approved batch, keep it locked, and 404 the removed approve, reject and cosign routes", async () => {
+    const g = await gifts(2, 1_800);
+    const res = await call("admin", "post", B, createBody(g.ids, g.total));
+    expect(res.status).toBe(201);
+    const legId: string = res.body.legId;
+    legIds.push(legId);
+    // The approve route is gone, so stamp the leg the way it used to be stamped (the leg only).
+    await db
+      .update(ledgerTransactions)
+      .set({ approvedAt: new Date(), approvedByUserId: adminId, boardMinute: `${TAG} legacy minute` })
+      .where(eq(ledgerTransactions.id, legId));
+    const [copy] = await copiesOf(legId);
+
     const voidApproved = await call("admin", "post", `${B}/${legId}/void`, { reason: "QATEST void an approved batch" });
     expect([voidApproved.status, voidApproved.body.code]).toEqual([409, "approved"]);
     const patchApproved = await call("admin", "patch", `/api/admin/ledger/transactions/${copy.id}`, { amountCents: 1 });
     expect([patchApproved.status, patchApproved.body.code]).toEqual([403, "swept_copy"]);
+
+    for (const action of ["approve", "reject", "cosign"]) {
+      const gone = await call("approver", "post", `/api/admin/ledger/transactions/${legId}/${action}`, { boardMinute: "x", reason: "A reason long enough" });
+      expect(gone.status, `POST /transactions/<id>/${action} must 404`).toBe(404);
+    }
+    expect((await row(legId)).status, "nothing decided the batch").toBe("posted");
   });
 
-  test("should free the sources when the batch is rejected and keep the rejected copies", async () => {
-    const half = Math.ceil((thresholdCents + 12_345) / 2);
-    const g = await gifts(2, half + 7);
+  test("should refuse to void a legacy-pending batch with pending_legacy", async () => {
+    const g = await gifts(2, 1_850);
     const res = await call("admin", "post", B, createBody(g.ids, g.total));
     expect(res.status).toBe(201);
-    legIds.push(res.body.legId);
-    const rej = await call("approver", "post", `/api/admin/ledger/transactions/${res.body.legId}/reject`, { reason: "QATEST reject the batch" });
-    expect(rej.status).toBe(200);
-    const all = [await row(res.body.legId), ...(await copiesOf(res.body.legId))];
-    expect(new Set(all.map((r) => r.status))).toEqual(new Set(["rejected"]));
-    expect(all.every((r) => r.rejectedAt !== null)).toBe(true);
-    const srcDel = await call("admin", "delete", `/api/admin/ledger/transactions/${g.ids[0]}`, { reason: "QATEST delete a freed source" });
-    expect([srcDel.status, srcDel.body.code], "rejected copies are kept, so a deleted source would orphan them").toEqual([409, "sweep_history"]);
+    const legId: string = res.body.legId;
+    legIds.push(legId);
+    // Only batches created before DECISION-130 can be pending; recreate that shape in the DB.
+    await db.update(ledgerTransactions).set({ status: "pending" }).where(eq(ledgerTransactions.id, legId));
+    await db.update(ledgerTransactions).set({ status: "pending" }).where(eq(ledgerTransactions.sweepLegTxnId, legId));
 
-    const again = await call("admin", "post", B, createBody(g.ids, g.total));
-    expect(again.status, "rejection frees the sources").toBe(201);
-    legIds.push(again.body.legId);
+    const voided = await call("admin", "post", `${B}/${legId}/void`, { reason: "QATEST void a legacy pending batch" });
+
+    expect([voided.status, voided.body.code]).toEqual([409, "pending_legacy"]);
+    expect((await row(legId)).status).toBe("pending");
   });
 
   test("should refuse a lump sweep with 400 use_sweep_batch and write no rows, and still post a same-fund Transfer", async () => {
@@ -479,7 +500,7 @@ test.describe("sweep batch API (Increment 2a)", () => {
       amountCents: 1_234,
       memo: `${TAG} transfer`,
     });
-    expect([transfer.status, transfer.body.status]).toEqual([201, "posted"]);
+    expect([transfer.status, transfer.body.boardNotice]).toEqual([201, "not_needed"]);
     const rows = await db.select().from(ledgerTransactions).where(eq(ledgerTransactions.memo, `${TAG} transfer`));
     expect(rows).toHaveLength(2);
     expect(new Set(rows.map((r) => r.transferGroupId)).size).toBe(1);
@@ -514,11 +535,13 @@ test.describe("sweep batch API (Increment 2a)", () => {
     expect([create.status, create.body.code]).toEqual([400, "total_too_large"]);
   });
 
-  test("should return the gift-date span on the detail and queue a blocked approval email that links the leg and names no party or memo", async () => {
+  test("should return the gift-date span on the detail and queue exactly one blocked notice to board@ that carries the count and total and no party, memo, donor or approval link", async () => {
     const half = Math.ceil((thresholdCents + 12_345) / 2);
     const g = await gifts(2, half + 31);
+    const queueBefore = (await db.select({ id: emailQueue.id }).from(emailQueue)).map((r) => r.id);
     const res = await call("admin", "post", B, createBody(g.ids, g.total));
     expect(res.status).toBe(201);
+    expect(res.body.boardNotice).toBe("queued");
     legIds.push(res.body.legId);
     const detail = await call("admin", "get", `${B}/${res.body.legId}`);
     expect(detail.status).toBe(200);
@@ -530,14 +553,26 @@ test.describe("sweep batch API (Increment 2a)", () => {
     expect(detailText).not.toContain(`${TAG} Donor`);
     expect(detailText).not.toContain(`${TAG} gift`);
 
+    // Other tests queue their own notices after the file baseline, so scope to rows queued by
+    // THIS create: the diff against the snapshot taken just before it.
     const queued = (await db.select().from(emailQueue)).filter(
-      (q) => !emailBaseline.includes(q.id) && q.subject.startsWith("Sweep pending your approval"),
+      (q) => !queueBefore.includes(q.id) && q.subject.startsWith("Large payment recorded"),
     );
-    expect(queued.length).toBeGreaterThan(0);
-    for (const q of queued) {
-      expect(q.status).toBe("blocked_non_production");
-      expect(q.html).toContain(`/admin/ledger/approvals?txn=${res.body.legId}`);
-      expect(q.html).toContain("Only one board approval is needed to post this.");
+    expect(queued, "exactly one notice for the batch, not one per gift").toHaveLength(1);
+    const [n] = queued;
+    expect(n.to).toBe("board@westervillelions.org");
+    expect(n.status).toBe("blocked_non_production");
+    expect(n.subject).toMatch(/^Large payment recorded - \$[\d,]+\.\d{2}$/);
+    expect(n.html).toContain("A sweep of 2 gifts");
+    expect(n.html).toContain("Recorded and posted. No approval is needed.");
+    expect(n.html).not.toContain(`${TAG} Donor`);
+    expect(n.html).not.toContain(`${TAG} gift`);
+    expect(n.html).not.toMatch(/\/admin\/ledger\/approvals|\?txn=|Only one board approval/);
+    // Privacy on every notice this run queued, not just this one.
+    const sinceBaseline = (await db.select().from(emailQueue)).filter(
+      (q) => !emailBaseline.includes(q.id) && q.subject.startsWith("Large payment recorded"),
+    );
+    for (const q of sinceBaseline) {
       expect(q.html).not.toContain(`${TAG} Donor`);
       expect(q.html).not.toContain(`${TAG} gift`);
     }

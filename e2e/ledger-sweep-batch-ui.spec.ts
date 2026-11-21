@@ -1,5 +1,4 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
-import bcrypt from "bcryptjs";
 import { and, eq, gte, inArray, like, notInArray, sql } from "drizzle-orm";
 import { db } from "../src/lib/db";
 import {
@@ -11,11 +10,7 @@ import {
   ledgerFunds,
   ledgerReconciliationMatches,
   ledgerReconciliationSessions,
-  ledgerSettings,
   ledgerTransactions,
-  roles,
-  userRoles,
-  users,
 } from "../src/lib/db/schema";
 import { loadXmIds, todayIso, type XmIds } from "./helpers/cross-entity-move-fixtures";
 import { signInAsAdmin } from "./helpers/auth";
@@ -24,19 +19,20 @@ import { signInAsAdmin } from "./helpers/auth";
  * The read surfaces of an itemized sweep (B-172 Increment 2b, pass 2).
  * docs/work-log/2026-10-17-itemized-sweep-inc2b-sweep-batch-ui.md.
  *
- * Covers: Approvals shows ONE batch row at 1280 and cards at 1279 and 360 with a
- * summary and no party, memo or donor; a second user approves with the
- * whole-batch wording and another rejects (freeing the gifts); the register
- * chips on the leg, the source gift and the Foundation copy with Edit, Delete,
- * Split and Move hidden and the Batch dialog open; Void of a posted batch and the
- * server's `reconciled` refusal shown in the dialog; an approved batch offers no
- * Void; "Match this batch" in the reconciliation picker; the donor-page labels;
- * the Treasury guide section; 360px with no horizontal scroll.
+ * Covers: the register chips on the leg, the source gift and the Foundation copy
+ * with Edit, Delete, Split and Move hidden and the Batch dialog open; Void of a
+ * posted batch and the server's `reconciled` refusal shown in the dialog; an
+ * approved (legacy-stamped) batch offers no Void; "Match this batch" in the
+ * reconciliation picker; the donor-page labels; the Treasury guide section;
+ * 360px with no horizontal scroll.
+ *
+ * Large-payment notice (DECISION-130): the Approvals page and the approve/reject
+ * UI tests are gone with the page. An "approved" batch is a legacy shape (the
+ * stamp the old approve route wrote), so the spec stamps the leg's `approvedAt`
+ * through its own DB access.
  *
  * Fixtures are direct DB inserts on the dev DB (never prod), tagged
- * "QATEST E2E Sweep UI"; users are example.invalid. A pending batch queues
- * approver mails that are `blocked_non_production`; the new ones are deleted in
- * cleanup. Serial, one worker (see playwright.config.ts).
+ * "QATEST E2E Sweep UI". Serial, one worker (see playwright.config.ts).
  */
 
 test.describe.configure({ mode: "serial" });
@@ -44,22 +40,16 @@ test.setTimeout(240_000);
 
 const TAG = "QATEST E2E Sweep UI";
 const SESSION_CSV = "qatest-e2e-sweep-ui.csv";
-const PASSWORD = "E2eSweepUi!2026";
-const APPROVER = { email: "qa-sweepui-approver@example.invalid", name: "QA SweepUI Approver" };
 const DONOR_NAME = `${TAG} Donor Person`;
 
 let x: XmIds;
 let adminId = "";
-let approverId = "";
-let thresholdCents = 0;
 let giftDate = "";
 let startedAt = new Date();
 let emailBaseline: string[] = [];
 let mirroredCategoryId: string | null = null;
 let activityFundName = "";
 let seq = 0;
-let approverCtx: BrowserContext;
-let approverPage: Page;
 let adminCtx: BrowserContext;
 let adminPage: Page;
 
@@ -89,15 +79,10 @@ async function cleanup(): Promise<void> {
   if (legs.length > 0) await db.delete(ledgerTransactions).where(inArray(ledgerTransactions.id, legs));
   await db.delete(ledgerTransactions).where(like(ledgerTransactions.memo, `${TAG}%`));
   await db.delete(ledgerDonors).where(like(ledgerDonors.name, `${TAG}%`));
-  const fx = await db.select({ id: users.id }).from(users).where(eq(users.email, APPROVER.email));
-  if (fx.length > 0) {
-    await db.delete(userRoles).where(inArray(userRoles.userId, fx.map((u) => u.id)));
-    await db.delete(users).where(inArray(users.id, fx.map((u) => u.id)));
-  }
   const queued = emailBaseline.length > 0
     ? await db.select({ id: emailQueue.id, subject: emailQueue.subject }).from(emailQueue).where(notInArray(emailQueue.id, emailBaseline))
     : [];
-  const ours = queued.filter((q) => q.subject.startsWith("Sweep pending your approval")).map((q) => q.id);
+  const ours = queued.filter((q) => q.subject.startsWith("Large payment recorded")).map((q) => q.id);
   if (ours.length > 0) await db.delete(emailQueue).where(inArray(emailQueue.id, ours));
 }
 
@@ -125,7 +110,7 @@ async function gifts(n: number, cents: number, extra: { donorId?: string } = {})
 }
 
 /** Creates a batch through the real route as the admin. */
-async function sweep(ids: string[], total: number): Promise<{ legId: string; status: string }> {
+async function sweep(ids: string[], total: number): Promise<{ legId: string; boardNotice: string }> {
   const res = await adminPage.request.post("/api/admin/ledger/sweep-batches", {
     data: {
       sourceIds: ids,
@@ -139,13 +124,20 @@ async function sweep(ids: string[], total: number): Promise<{ legId: string; sta
   });
   expect(res.status(), await res.text()).toBe(201);
   const body = await res.json();
-  return { legId: body.legId, status: body.status };
+  return { legId: body.legId, boardNotice: body.boardNotice };
 }
 
-async function pendingBatch(): Promise<{ legId: string; ids: string[] }> {
-  const each = Math.floor(thresholdCents / 2) + 100;
-  const g = await gifts(2, each);
+/**
+ * A batch that carries the legacy approval stamp. The approve route is gone, so the
+ * spec stamps the leg the way it used to be stamped (the leg only; copies never carry it).
+ */
+async function approvedBatch(): Promise<{ legId: string; ids: string[] }> {
+  const g = await gifts(2, 1_300);
   const { legId } = await sweep(g.ids, g.total);
+  await db
+    .update(ledgerTransactions)
+    .set({ approvedAt: new Date(), approvedByUserId: adminId, boardMinute: `${TAG} legacy minute` })
+    .where(eq(ledgerTransactions.id, legId));
   return { legId, ids: g.ids };
 }
 
@@ -161,7 +153,6 @@ test.beforeAll(async ({ browser }) => {
   adminId = x.adminUserId;
   emailBaseline = (await db.select({ id: emailQueue.id }).from(emailQueue)).map((r) => r.id);
   await cleanup();
-  thresholdCents = (await db.select().from(ledgerSettings))[0].disbApprovalThresholdCents;
   const d = new Date(todayIso() + "T00:00:00Z");
   d.setUTCDate(d.getUTCDate() - 1);
   giftDate = d.toISOString().slice(0, 10);
@@ -171,35 +162,13 @@ test.beforeAll(async ({ browser }) => {
   mirroredCategoryId = cat?.mirrorsCategoryId ? cat.id : null;
   activityFundName = (await db.select().from(ledgerFunds).where(eq(ledgerFunds.id, x.activityFundId)))[0].name;
 
-  const hash = await bcrypt.hash(PASSWORD, 10);
-  const boardRole = (await db.select().from(roles).where(eq(roles.name, "board_member")))[0];
-  const memberRole = (await db.select().from(roles).where(eq(roles.name, "member")))[0];
-  approverId = (
-    await db
-      .insert(users)
-      .values({ email: APPROVER.email, name: APPROVER.name, password: hash, role: "member", isActive: true })
-      .returning({ id: users.id })
-  )[0].id;
-  await db.insert(userRoles).values([
-    { userId: approverId, roleId: boardRole.id },
-    { userId: approverId, roleId: memberRole.id },
-  ]);
-
   adminCtx = await browser.newContext();
   adminPage = await adminCtx.newPage();
   await signInAsAdmin(adminPage);
-  approverCtx = await browser.newContext();
-  approverPage = await approverCtx.newPage();
-  await approverPage.goto("/signin");
-  await approverPage.fill('input[type="email"]', APPROVER.email);
-  await approverPage.fill('input[type="password"]', PASSWORD);
-  await approverPage.click('button[type="submit"]');
-  await approverPage.waitForURL((u) => !u.pathname.startsWith("/signin"), { timeout: 30_000 });
 });
 
 test.afterAll(async () => {
   await adminCtx?.close();
-  await approverCtx?.close();
   await cleanup();
 });
 
@@ -208,85 +177,14 @@ test.describe("sweep batch read surfaces (Increment 2b, pass 2)", () => {
     info.skip(!mirroredCategoryId, "needs a Club Public donations category with a Foundation counterpart on this database");
   });
 
-  test("should show a pending batch as one row at 1280 and one card at 1279 and 360, summary only, no party, memo or donor", async () => {
-    const batch = await pendingBatch();
-    approvedLeg = batch.legId;
-    approvedSources = batch.ids;
-    const page = approverPage;
-
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/admin/ledger/approvals");
-    const row = page.locator(`tr[data-row-id="${batch.legId}"]`);
-    await expect(row).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator(`li[data-row-id="${batch.legId}"]`)).toBeHidden();
-    await expect(row).toContainText("Itemized sweep: 2 gifts");
-    await expect(row).toContainText(/Gifts? dated/);
-    await expect(row.getByRole("button", { name: "Approve" })).toBeVisible();
-    await expect(row.getByRole("button", { name: "Reject" })).toBeVisible();
-    // One row for the batch, never one per gift.
-    await expect(page.locator(`[data-row-id]:visible`).filter({ hasText: "Itemized sweep" })).toHaveCount(1);
-
-    for (const width of [1279, 360]) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.goto("/admin/ledger/approvals");
-      const card = page.locator(`li[data-row-id="${batch.legId}"]`);
-      await expect(card).toBeVisible({ timeout: 30_000 });
-      await expect(page.locator(`tr[data-row-id="${batch.legId}"]`)).toBeHidden();
-      await expect(card.getByRole("button", { name: "Approve" })).toBeVisible();
-      await expect(card.getByRole("button", { name: "Reject" })).toBeVisible();
-      expect(await noHorizontalScroll(page)).toBe(true);
-      const text = (await page.locator("#main-content").innerText()) + (await card.innerText());
-      expect(text).not.toContain(`${TAG} Donor`);
-      expect(text).not.toContain(`${TAG} gift`);
-    }
-  });
-
-  test("should let a second user approve the whole batch, with the whole-batch wording", async () => {
-    const page = approverPage;
-    await page.setViewportSize({ width: 1279, height: 900 });
-    await page.goto("/admin/ledger/approvals");
-    const card = page.locator(`li[data-row-id="${approvedLeg}"]`);
-    await card.getByRole("button", { name: "Approve" }).click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("This decides the whole batch of 2 gifts");
-    await expect(dialog).toContainText("individual gifts cannot be decided separately");
-    await dialog.getByRole("button", { name: "Approve" }).click();
-    await expect(page.getByText("Sweep approved.")).toBeVisible({ timeout: 30_000 });
-
-    const leg = await legRow(approvedLeg);
-    expect(leg.approvedAt).not.toBeNull();
-    approvedCopies = (await copiesOf(approvedLeg)).map((c) => c.id);
-    expect(approvedCopies).toHaveLength(2);
-    expect((await copiesOf(approvedLeg)).every((c) => c.status === "posted")).toBe(true);
-  });
-
-  test("should let a second user reject another batch, which frees its gifts", async () => {
-    const batch = await pendingBatch();
-    const page = approverPage;
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/admin/ledger/approvals");
-    const row = page.locator(`tr[data-row-id="${batch.legId}"]`);
-    await row.getByRole("button", { name: "Reject" }).click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("This decides the whole batch of 2 gifts");
-    await expect(dialog).toContainText("Rejecting frees all of them to be swept again");
-    await dialog.getByLabel(/Reason for rejection/).fill("Rejected by the QA run.");
-    await dialog.getByRole("button", { name: "Reject" }).click();
-    await expect(page.getByText("Sweep rejected.")).toBeVisible({ timeout: 30_000 });
-
-    const copies = await copiesOf(batch.legId);
-    expect(copies.every((c) => c.status === "rejected")).toBe(true);
-    // Freed: a fresh preview offers the same sources again (no live copy claims them).
-    const live = await db
-      .select({ id: ledgerTransactions.id })
-      .from(ledgerTransactions)
-      .where(and(inArray(ledgerTransactions.sweptFromTxnId, batch.ids), sql`${ledgerTransactions.status} <> 'rejected'`));
-    expect(live).toHaveLength(0);
-  });
-
   test("should chip the leg, the source gift and the Foundation copy, hide Edit, Delete, Split and Move, and open the Batch dialog", async () => {
     const page = adminPage;
     await page.setViewportSize({ width: 1440, height: 900 });
+    const batch = await approvedBatch();
+    approvedLeg = batch.legId;
+    approvedSources = batch.ids;
+    approvedCopies = (await copiesOf(approvedLeg)).map((c) => c.id);
+    expect(approvedCopies).toHaveLength(2);
 
     await page.goto("/admin/ledger/activity?entity=club");
     const leg = page.locator(`#txn-${approvedLeg}`);
@@ -328,8 +226,8 @@ test.describe("sweep batch read surfaces (Increment 2b, pass 2)", () => {
     const page = adminPage;
     await page.setViewportSize({ width: 1440, height: 900 });
     const g = await gifts(2, 1_000);
-    const { legId, status } = await sweep(g.ids, g.total);
-    expect(status).toBe("posted");
+    const { legId } = await sweep(g.ids, g.total);
+    expect((await legRow(legId)).status).toBe("posted");
     const copy = (await copiesOf(legId))[0];
     await db.update(ledgerTransactions).set({ reconciled: true, reconciledAt: new Date() }).where(eq(ledgerTransactions.id, copy.id));
 

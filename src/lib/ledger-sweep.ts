@@ -18,6 +18,7 @@ import { isUuid } from "@/lib/utils";
 import { currentFiscalYear, getFiscalYear } from "@/lib/fiscal-year";
 import { ACK_MIN_CENTS, parseIsoDate } from "@/lib/ledger";
 import { BOARD_MINUTE_MAX_LEN } from "@/lib/ledger-approval";
+import type { BoardNoticeResult } from "@/lib/ledger-board-notice";
 import { checkCategoryMirror } from "@/lib/ledger-category-mirror";
 import { REASON_LIMITS, normalizeCorrectionReason } from "@/lib/ledger-correction";
 import { DEFAULT_FUND_LABELS, type FundLabels } from "@/lib/ledger-fund-labels";
@@ -105,7 +106,7 @@ export type SweepErrorCode =
 export type SweepVoidBlock =
   | "not_found"
   | "not_a_sweep"
-  | "pending_use_reject"
+  | "pending_legacy"
   | "already_rejected"
   | "approved"
   | "reconciled"
@@ -170,7 +171,8 @@ export interface SweepPreviewResponse {
   count: number;
   tier: "record" | "manage";
   needsReason: boolean;
-  status: "posted" | "pending";
+  /** True when the total is more than the notice threshold: create emails the board (DECISION-130). */
+  willNotifyBoard: boolean;
   thresholdCents: number;
   fiscalYears: number[];
   sentStatementMonths: { month: string; addsCents: number }[];
@@ -185,7 +187,8 @@ export interface SweepBatchCreatedResponse {
   legId: string;
   transferGroupId: string;
   copyIds: string[];
-  status: "posted" | "pending";
+  /** Non-persistent: what the board notice did after the batch posted. */
+  boardNotice: BoardNoticeResult;
   totalCents: number;
   count: number;
 }
@@ -198,7 +201,7 @@ export interface SweepErrorBody {
   typedCents?: number;
 }
 
-/** No party, memo or donor field, ever: every viewer of an approval may read it. */
+/** No party, memo or donor field, ever: every viewer of a batch may read it. */
 export interface SweepBatchDetail {
   legId: string;
   status: string;
@@ -253,7 +256,7 @@ export interface SweepCandidateRow {
 export interface SweepCandidates {
   eligible: SweepCandidateRow[];
   heldBack: { row: SweepCandidateRow; refusal: SweepRowRefusal }[];
-  /** Source ids a still-pending batch holds. */
+  /** Source ids a batch left pending before approvals were retired still holds. */
   inPendingBatch: string[];
 }
 
@@ -619,7 +622,7 @@ export interface SweepCopyContext {
   foundationFundId: string;
   destBankAccountId: string;
   boardMinute: string;
-  status: "posted" | "pending";
+  status: "posted";
   recordedByUserId: string;
 }
 
@@ -638,7 +641,7 @@ export interface SweepCopyValues {
   paymentMethod: string | null;
   donorId: string | null;
   boardMinute: string;
-  status: "posted" | "pending";
+  status: "posted";
   recordedByUserId: string;
   sweptFromTxnId: string;
   sweepLegTxnId: string;
@@ -742,9 +745,9 @@ export const SWEEP_VOID_BLOCK_COPY: Record<
     message: "This entry is not an itemized sweep.",
     nextStep: "Use the delete action on the transfer instead.",
   }),
-  pending_use_reject: () => ({
-    message: "This batch is still waiting for approval.",
-    nextStep: "Reject it from the Approvals page instead; that frees the gifts.",
+  pending_legacy: () => ({
+    message: "This batch was left pending before approvals were retired.",
+    nextStep: "It cannot be voided here. Ask the site administrator to resolve it.",
   }),
   already_rejected: () => ({
     message: "This batch was rejected and is kept as a record.",
@@ -819,7 +822,7 @@ export function sweepBatchNextStep(state: SweepBatchState): string {
     case "posted":
       return "Void it (a manager) to undo it and free its gifts.";
     case "pending":
-      return "Reject it from Approvals to undo it and free its gifts.";
+      return "Left pending before approvals were retired. Ask the site administrator to resolve it.";
     case "rejected":
       return "It was rejected and is kept as a record.";
     default: {
@@ -847,7 +850,7 @@ function longDate(isoDate: string): string {
 }
 
 const BATCH_STATE_QUALIFIER: Record<SweepBatchState, string> = {
-  pending: " (pending approval)",
+  pending: " (pending)",
   posted: "",
   approved: " (approved)",
   rejected: " (rejected)",

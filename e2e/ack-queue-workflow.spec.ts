@@ -128,7 +128,9 @@ test.describe("acknowledgment donor-link + Mark Sent reachability", () => {
     const created = await createRes.json();
     txnId = created.id;
     expect(txnId).toBeTruthy();
-    expect(created.status).toBe("posted"); // income never requires approval
+    // Income is not a payment: no board notice at any amount (DECISION-130). The response no
+    // longer carries a status, because every row posts at once.
+    expect(created.boardNotice).toBe("not_needed");
 
     await page.goto(ACK_QUEUE_URL);
     const row = pendingRow(page);

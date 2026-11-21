@@ -70,9 +70,9 @@ export interface SweepTierLine {
 export function sweepTierLine(preview: SweepPreviewResponse): SweepTierLine | null {
   if (preview.count === 0) return null;
   const statusLine =
-    preview.status === "pending"
-      ? `This sweep is over the board's approval threshold of ${money(preview.thresholdCents)}, so it goes to the board and posts when one approver agrees.`
-      : `This sweep is within the board's approval threshold of ${money(preview.thresholdCents)}, so it posts right away.`;
+    preview.willNotifyBoard
+      ? `This sweep is more than the large payment notice threshold of ${money(preview.thresholdCents)}, so it posts right away and the board is emailed.`
+      : `This sweep posts right away. It is within the notice threshold of ${money(preview.thresholdCents)}, so no email is sent.`;
   const tierLine =
     preview.tier === "manage" || preview.needsReason
       ? "It includes a gift, or a sweep date, from an earlier fiscal year. That needs the Manage Ledger permission and a reason."
@@ -102,7 +102,7 @@ export function reviewSignature(preview: SweepPreviewResponse): string {
     ]),
     totalCents: preview.totalCents,
     count: preview.count,
-    status: preview.status,
+    willNotifyBoard: preview.willNotifyBoard,
     tier: preview.tier,
     needsReason: preview.needsReason,
     canPost: preview.canPost,
@@ -247,9 +247,9 @@ export function interpretCreateFailure(input: {
 }
 
 export const UNKNOWN_OUTCOME_MESSAGE =
-  "These gifts are already in a sweep batch, most likely the one you just posted. Check Approvals and the registers before trying again.";
+  "These gifts are already in a sweep batch, most likely the one you just posted. Check the registers before trying again.";
 export const UNCONFIRMED_MESSAGE =
-  "We could not confirm whether the sweep was recorded. Check Approvals and the registers before trying again.";
+  "We could not confirm whether the sweep was recorded. Check the registers before trying again.";
 export const NOT_RECORDED_MESSAGE = "The sweep was not recorded. Nothing changed, and you can post again.";
 
 /** After an unknown outcome: what a verification preview says. */

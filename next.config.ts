@@ -117,6 +117,19 @@ const nextConfig: NextConfig = {
         permanent: false,
       },
       {
+        // The retired Approvals screen (DECISION-130). Temporary (307): a browser
+        // caches a 308 indefinitely. Old emailed links (`?txn=...`) land on the
+        // Ledger overview instead of a 404; the query is kept and ignored there.
+        source: "/admin/ledger/approvals",
+        destination: "/admin/ledger",
+        permanent: false,
+      },
+      {
+        source: "/admin/ledger/approvals/:path*",
+        destination: "/admin/ledger",
+        permanent: false,
+      },
+      {
         // Santa's Workshop poster QR short URL. Temporary (307), year-free UTM
         // tags: the printed code outlives the year (DECISION-119 reasoning).
         source: "/santasworkshop",

@@ -21,9 +21,10 @@ export default function BooksRegisterSection({ labels }: { labels: FundLabels })
       <p className="mt-2 text-sm text-gray-500">
         Each entity (Club/Administrative and Foundation) tracks its own <span className="font-semibold">funds</span> — {labels.administrative},
         {labels.activity}, {labels.charitable}, or {labels.scholarship} — and every dollar in or out is a <span className="font-semibold">transaction</span> recorded
-        against one of those funds. A transaction that&rsquo;s awaiting board approval (see Reimbursements
-        &amp; Approvals below) is <span className="font-semibold">pending</span> and excluded from posted
-        balances until it&rsquo;s approved; everything else is <span className="font-semibold">posted</span>.
+        against one of those funds. Every entry <span className="font-semibold">posts</span> as soon as it is
+        recorded. An older entry left <span className="font-semibold">pending</span> (recorded before
+        approvals were retired) is excluded from posted balances until the site administrator
+        resolves it.
       </p>
 
       <p className="mt-2 text-sm text-gray-500">

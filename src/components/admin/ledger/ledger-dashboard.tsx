@@ -9,8 +9,6 @@ import type { DashboardData } from "@/lib/ledger-queries";
 
 interface LedgerDashboardProps {
   dashboard: DashboardData;
-  canApprove: boolean;
-  pendingCount: number;
 }
 
 /**
@@ -20,7 +18,7 @@ interface LedgerDashboardProps {
  * uncashed-checks list, and the audit-items panel. Server Component — no
  * client state needed for v1 (read-only, each card/row links out).
  */
-export default function LedgerDashboard({ dashboard, canApprove, pendingCount }: LedgerDashboardProps) {
+export default function LedgerDashboard({ dashboard }: LedgerDashboardProps) {
   return (
     <div className="space-y-8">
       {/* Header */}
@@ -86,8 +84,6 @@ export default function LedgerDashboard({ dashboard, canApprove, pendingCount }:
         guardrailFlags={dashboard.guardrailFlags}
         syncStaleTxnsTotal={dashboard.syncStaleTxnsTotal}
         unreconciledPriorMonthTotal={dashboard.unreconciledPriorMonthTotal}
-        canApprove={canApprove}
-        pendingCount={pendingCount}
       />
     </div>
   );

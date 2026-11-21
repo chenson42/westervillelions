@@ -1178,13 +1178,13 @@ export function guardrails(state: GuardrailsInput): GuardrailFlag[] {
     });
   }
 
-  // Check: unapproved disbursements over threshold (WARN) — inc2
+  // Check: older rows left pending before approvals were retired (WARN)
   if (state.pendingDisbursements > 0) {
     const n = state.pendingDisbursements;
     flags.push({
       severity: "warn",
-      title: "Disbursements pending board approval",
-      detail: `${n} disbursement${n === 1 ? "" : "s"} ${n === 1 ? "is" : "are"} awaiting board approval and excluded from posted balances. Review the Approvals screen.`,
+      title: "Older pending disbursements",
+      detail: `${n} disbursement${n === 1 ? "" : "s"} ${n === 1 ? "is" : "are"} recorded as pending and excluded from posted balances. ${n === 1 ? "It predates" : "They predate"} the end of board approvals; contact the site administrator.`,
       policyCite: "Lions Financial Transparency Policy §5",
     });
   }

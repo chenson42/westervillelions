@@ -17,9 +17,8 @@
  *  - the parser is alive; every bound feature literal exists in FEATURES (an
  *    INSERT ... SELECT with a misspelt feature inserts zero rows and succeeds,
  *    so this class is otherwise invisible);
- *  - B1: the treasurer bundle satisfies every "Treasury" nav item, except
- *    Approvals, which needs board_member (ledger.approve is deliberately not on
- *    treasurer) and is satisfied by treasurer + board_member;
+ *  - B1: the treasurer bundle satisfies every "Treasury" nav item (the
+ *    Approvals entry was removed by DECISION-130);
  *  - B2: treasurer holds no admin.* key, club_files.manage or
  *    welcome_packet.manage (a holder of admin.users/admin.roles can grant
  *    itself admin);
@@ -113,24 +112,17 @@ describe("default role bundles parsed from migrations", () => {
     expect(unknown).toEqual([]);
   });
 
-  it("B1: the treasurer bundle satisfies every Treasury nav item except /admin/ledger/approvals, which treasurer + board_member satisfies", () => {
+  it("B1: the treasurer bundle satisfies every Treasury nav item, and no Approvals entry remains", () => {
     const treasury = ADMIN_NAVIGATION.find((g) => g.label === "Treasury");
     expect(treasury, "the Treasury nav group was renamed: update this test").toBeDefined();
     const items = treasury!.items;
-    expect(items.some((i) => i.href === "/admin/ledger/approvals")).toBe(true);
+    expect(items.some((i) => i.href === "/admin/ledger/approvals")).toBe(false);
 
     const treasurer = bundle("treasurer");
-    const combined = new Set([...treasurer, ...bundle("board_member")]);
-
     const unmet = items
-      .filter((i) => i.href !== "/admin/ledger/approvals")
       .filter((i) => !satisfies(treasurer, i.requiredFeature))
       .map((i) => `${i.name} (${i.href})`);
     expect(unmet).toEqual([]);
-
-    const approvals = items.find((i) => i.href === "/admin/ledger/approvals")!;
-    expect(satisfies(treasurer, approvals.requiredFeature)).toBe(false); // deliberately board-only
-    expect(satisfies(combined, approvals.requiredFeature)).toBe(true);
   });
 
   it("B2: the treasurer bundle holds no admin.* key, club_files.manage or welcome_packet.manage", () => {

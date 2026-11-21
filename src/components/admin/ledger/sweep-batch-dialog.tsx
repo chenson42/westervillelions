@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import LedgerDialogShell from "./ledger-dialog-shell";
@@ -101,17 +100,6 @@ export function SweepBatchDialogBody(props: SweepBatchDialogBodyProps) {
       {clearedCopy && (
         <p role="note" className="rounded-lg bg-amber-50 p-3 text-sm text-gray-800">
           {clearedCopy.message} {clearedCopy.nextStep}
-        </p>
-      )}
-
-      {state === "pending" && (
-        <p className="text-sm">
-          <Link
-            href={`/admin/ledger/approvals?txn=${encodeURIComponent(detail.legId)}`}
-            className="font-semibold text-lions-blue hover:text-lions-blue-dark rounded focus:outline-none focus:ring-2 focus:ring-lions-blue"
-          >
-            Open this batch on Approvals
-          </Link>
         </p>
       )}
 

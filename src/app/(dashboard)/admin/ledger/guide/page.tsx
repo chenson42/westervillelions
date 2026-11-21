@@ -34,7 +34,7 @@ const TOC: { id: string; label: string }[] = [
   { id: "zeffy-fund-routing", label: "Zeffy & Fund Routing" },
   { id: "itemized-sweep", label: "Sweeping to the Foundation" },
   { id: "dues", label: "Dues" },
-  { id: "reimbursements", label: "Reimbursements & Approvals" },
+  { id: "reimbursements", label: "Reimbursements" },
   { id: "uncashed-checks", label: "Uncashed Checks" },
   { id: "cash-and-bank-accounts", label: "Cash & Bank Accounts" },
   { id: "compliance-990", label: "Compliance Calendar — Form 990" },

@@ -13,8 +13,9 @@ import {
   escapeHtml,
   buildPasswordResetEmailHtml,
   buildWelcomeSetPasswordEmailHtml,
-  buildPendingApprovalEmailHtml,
-  buildApprovalReviewUrl,
+  buildLargePaymentNoticeHtml,
+  buildLargePaymentRegisterUrl,
+  buildLargePaymentSubject,
 } from "@/lib/email-compose";
 
 const ORIGINAL_ENV = { ...process.env };
@@ -119,124 +120,118 @@ describe("credential-bearing email body builders", () => {
   });
 });
 
-describe("buildPendingApprovalEmailHtml", () => {
-  const base = {
-    noun: "disbursement" as const,
-    amountDollars: "2275.00",
-    txnDate: "2026-10-09",
-    reviewUrl: "https://example.com/admin/ledger/approvals",
+describe("large payment notice builders (DECISION-130)", () => {
+  const URL = "https://example.com/admin/ledger/administrative?entity=club";
+  const expense = {
+    kind: "expense" as const,
+    amountCents: 227500,
+    txnDate: "2026-11-20",
+    party: "Acme Hall",
+    memo: "Rent",
+    fundName: "Administrative Fund",
+    recordedBy: "Pat Treasurer",
+    registerUrl: URL,
   };
 
-  it("escapes party and memo", () => {
-    const html = buildPendingApprovalEmailHtml({
-      ...base,
-      party: "<img src=x onerror=1>",
-      memo: "<script>alert(1)</script> & more",
-    });
-    expect(html).not.toContain("<img");
-    expect(html).not.toContain("<script>");
-    expect(html).toContain("&lt;img src=x onerror=1&gt;");
-    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt; &amp; more");
+  it("subject is the amount only, from integer cents", () => {
+    expect(buildLargePaymentSubject(227500)).toBe("Large payment recorded - $2,275.00");
+    expect(buildLargePaymentSubject(25001)).toBe("Large payment recorded - $250.01");
   });
 
-  it("omits the Payee and Memo lines when absent", () => {
-    const html = buildPendingApprovalEmailHtml({ ...base, party: null, memo: undefined });
+  it("register URL encodes both slugs and is not HTML-escaped", () => {
+    process.env.NEXTAUTH_URL = "https://example.com/";
+    expect(buildLargePaymentRegisterUrl("club", "administrative")).toBe(URL);
+    expect(buildLargePaymentRegisterUrl("a&b", "c d")).toBe(
+      "https://example.com/admin/ledger/c%20d?entity=a%26b",
+    );
+    const html = buildLargePaymentNoticeHtml({ ...expense, registerUrl: buildLargePaymentRegisterUrl("a&b", "c") });
+    expect(html).toContain('href="https://example.com/admin/ledger/c?entity=a%26b"');
+  });
+
+  it("expense body: facts, the fixed no-approval sentence, one link, no banned words", () => {
+    const html = buildLargePaymentNoticeHtml(expense);
+    expect(html).toContain("A payment of $2,275.00 was recorded on 2026-11-20.");
+    expect(html).toContain("<strong>Payee:</strong> Acme Hall");
+    expect(html).toContain("<strong>Memo:</strong> Rent");
+    expect(html).toContain("<strong>Fund:</strong> Administrative Fund");
+    expect(html).toContain("<strong>Recorded by:</strong> Pat Treasurer");
+    expect(html).toContain("Recorded and posted. No approval is needed.");
+    expect(html).toContain("If this looks wrong, contact the treasurer.");
+    expect((html.match(/<a /g) ?? []).length).toBe(1);
+    expect(html).not.toMatch(/delivered|pending your approval/i);
+  });
+
+  it("omits an empty payee and memo", () => {
+    const html = buildLargePaymentNoticeHtml({ ...expense, party: null, memo: "" });
     expect(html).not.toContain("Payee");
     expect(html).not.toContain("Memo");
-    expect(html).toContain("<strong>Amount:</strong> $2275.00");
-    expect(html).toContain("<strong>Date:</strong> 2026-10-09");
   });
 
-  it("uses the given reviewUrl verbatim as the link href (no escaping of &)", () => {
-    const url = "https://example.com/admin/ledger/approvals?a=1&b=2";
-    const html = buildPendingApprovalEmailHtml({ ...base, reviewUrl: url });
-    expect(html).toContain(`<a href="${url}">Approvals screen</a>`);
+  it("escapes payee, memo, fund name and recorder name", () => {
+    const html = buildLargePaymentNoticeHtml({
+      ...expense,
+      party: "<script>alert(1)</script>",
+      memo: "<img src=x onerror=1>",
+      fundName: "<b>Fund</b>",
+      recordedBy: "<i>Pat</i>",
+    });
+    expect(html).not.toContain("<script>");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<b>Fund");
+    expect(html).not.toContain("<i>Pat");
+    expect(html).toContain("&lt;script&gt;");
   });
 
-  it("reads 'A sweep requires board approval' for noun sweep, and the noun in the call to action", () => {
-    const html = buildPendingApprovalEmailHtml({ ...base, noun: "sweep" });
-    expect(html).toContain("<p>A sweep requires board approval before it can be posted.</p>");
-    expect(html).toContain("approve or reject this sweep from the");
-  });
-
-  it("does not escape amountDollars or txnDate", () => {
-    const html = buildPendingApprovalEmailHtml({ ...base, amountDollars: "1&2", txnDate: "<d>" });
-    expect(html).toContain("$1&2");
-    expect(html).toContain("<d>");
-  });
-});
-
-describe("buildPendingApprovalEmailHtml (one-approval sentence)", () => {
-  const input = {
-    noun: "transfer" as const,
-    amountDollars: "10.00",
-    txnDate: "2026-10-09",
-    reviewUrl: "https://example.com/admin/ledger/approvals?txn=abc",
-  };
-  it("appends the 2b sentence unconditionally and not the 2a sentence", () => {
-    for (const noun of ["disbursement", "transfer", "sweep"] as const) {
-      const html = buildPendingApprovalEmailHtml({ ...input, noun });
-      expect(html).toContain(
-        "Only one board approval is needed to post this. If a colleague has already approved it, the link will show who, and you can add your approval too.",
-      );
-      expect(html).not.toContain("If a colleague has already acted");
+  it("a blank or email-shaped recorder renders the fixed phrase, never an address", () => {
+    for (const r of [null, "", "  ", "pat@example.com"]) {
+      const html = buildLargePaymentNoticeHtml({ ...expense, recordedBy: r });
+      expect(html).toContain("<strong>Recorded by:</strong> a Ledger user");
+      expect(html).not.toContain("@example.com");
     }
   });
-});
 
-describe("buildApprovalReviewUrl", () => {
-  it("deep-links with ?txn= when given an id, and falls back to the plain URL", () => {
-    process.env.NEXTAUTH_URL = "https://example.com";
-    expect(buildApprovalReviewUrl("00000000-0000-4000-8000-000000000001")).toBe(
-      "https://example.com/admin/ledger/approvals?txn=00000000-0000-4000-8000-000000000001",
-    );
-    expect(buildApprovalReviewUrl(undefined)).toBe("https://example.com/admin/ledger/approvals");
-    expect(buildApprovalReviewUrl(null)).toBe("https://example.com/admin/ledger/approvals");
-  });
-});
-
-describe("buildPendingApprovalEmailHtml (itemized sweep batch)", () => {
-  const input = {
-    noun: "sweep" as const,
-    amountDollars: "3400.00",
-    txnDate: "2026-10-19",
-    reviewUrl: "https://example.com/admin/ledger/approvals?txn=abc",
-  };
-
-  it("names the count of gifts", () => {
-    const html = buildPendingApprovalEmailHtml({ ...input, batch: { count: 12 } });
-    expect(html).toContain("<p>A sweep of 12 gifts requires board approval before it can be posted.</p>");
-    expect(html).toContain("approve or reject this sweep from the");
+  it("reimbursement lead says paid", () => {
+    const html = buildLargePaymentNoticeHtml({ ...expense, kind: "reimbursement" });
+    expect(html).toContain("A reimbursement of $2,275.00 was paid on 2026-11-20.");
   });
 
-  it("uses the singular for a batch of one", () => {
-    const html = buildPendingApprovalEmailHtml({ ...input, batch: { count: 1 } });
-    expect(html).toContain("A sweep of 1 gift requires board approval");
-  });
-
-  it("ignores party and memo even if supplied", () => {
-    const html = buildPendingApprovalEmailHtml({
-      ...input,
-      party: "Some Donor",
-      memo: "Some memo",
-      batch: { count: 3 },
+  it("transfer body names source and destination funds and has no payee", () => {
+    const html = buildLargePaymentNoticeHtml({
+      kind: "transfer",
+      amountCents: 50000,
+      txnDate: "2026-11-20",
+      memo: "Move",
+      sourceFundName: "Administrative Fund",
+      destFundName: "Reserve Fund",
+      recordedBy: "Pat",
+      registerUrl: URL,
     });
-    expect(html).not.toContain("Some Donor");
-    expect(html).not.toContain("Some memo");
+    expect(html).toContain("A transfer of $500.00 was recorded on 2026-11-20.");
+    expect(html).toContain("<strong>From fund:</strong> Administrative Fund");
+    expect(html).toContain("<strong>To fund:</strong> Reserve Fund");
+    expect(html).not.toContain("Payee");
+  });
+
+  it("sweep batch body carries count, total, date and funds, and nothing else free-text", () => {
+    const input = {
+      kind: "sweep_batch" as const,
+      totalCents: 123456,
+      count: 3,
+      sweepDate: "2026-11-20",
+      sourceFundName: "Public Fund",
+      destFundName: "Charitable Fund",
+      recordedBy: "Pat",
+      registerUrl: URL,
+      // A rogue donor field smuggled through a cast must never reach the body.
+      party: "Test Donor",
+      memo: "Secret memo",
+    } as unknown as Parameters<typeof buildLargePaymentNoticeHtml>[0];
+    const html = buildLargePaymentNoticeHtml(input);
+    expect(html).toContain("A sweep of 3 gifts totalling $1,234.56 to Charitable Fund was recorded on 2026-11-20.");
+    expect(html).not.toContain("Test Donor");
+    expect(html).not.toContain("Secret memo");
     expect(html).not.toContain("Payee");
     expect(html).not.toContain("Memo");
-    expect(html).toContain("<strong>Amount:</strong> $3400.00");
-  });
-
-  it("without a batch the wording and the party and memo lines are unchanged", () => {
-    const html = buildPendingApprovalEmailHtml({ ...input, party: "Acme", memo: "note" });
-    expect(html).toContain("<p>A sweep requires board approval before it can be posted.</p>");
-    expect(html).toContain("Payee");
-    expect(html).toContain("Memo");
-  });
-
-  it("keeps the no-quorum sentence", () => {
-    const html = buildPendingApprovalEmailHtml({ ...input, batch: { count: 2 } });
-    expect(html).toContain("Only one board approval is needed to post this.");
+    expect(buildLargePaymentNoticeHtml({ ...(input as object), count: 1 } as never)).toContain("A sweep of 1 gift ");
   });
 });

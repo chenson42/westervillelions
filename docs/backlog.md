@@ -497,6 +497,30 @@ was deleted on the strength of this review alone.
   (added 2026-11-04 from the Slices B and C Phase 6; priority: low)
   The session page passes no copy sources to the Scenes card when `publicPurgedAt` is set (post-QA fix); the server refusal is tested but the hiding is not. Add a source scan or one e2e assertion. The skipped storyline preview can ride along as an option.
 
+- [ ] **B-217 — Read-only history of past board disbursement decisions.**
+  (added 2026-11-21 from the large-payment-notification Phase 3; priority: low)
+  Approvals were retired by DECISION-130; the data (`approved_*`, `rejected_*`, `board_minute`, `ledger_txn_cosigns`) is kept but nothing reads it. Add a read-only "Past board decisions" list on `/admin/ledger/compliance` (B-132 style), gated like the correction log, if the board wants to look back; decide at the same time whether B-159 (drop the table/columns) still stands. Also consider (default no): notify `board@` when a previously notified payment is deleted or its amount edited.
+
+- [ ] **B-218 — Confirm the first production large-payment notice reaches board@.**
+  (added 2026-11-21 from the large-payment-notification Phase 6; priority: medium)
+  After the first real over-threshold payment post-deploy, confirm board@ received the "Large payment recorded" email (non-production blocks it by design, so only production can show it), and refine the `boardNoticeToast` "failed" wording if the club finds it unclear.
+
+- [ ] **B-219 — Large-payment notice gaps: bank-line expenses, splits, upward amount edits.**
+  (added 2026-11-21 from the large-payment-notification Phase 6; priority: low)
+  The notice does not cover an expense entered from a reconciliation bank line, a split, or an upward amount edit after posting (a $100 row edited to $5,000 is silent). Accepted scope 2026-11-21; decide whether any should notify or whether an "amount edited past the threshold" notice is worth adding.
+
+- [ ] **B-220 — Self-payment no longer caught on expenses and Transfers.**
+  (added 2026-11-21 from the large-payment-notification Phase 6; priority: medium)
+  The approval path refused self-decision; since DECISION-130 a recorder can post any amount to themselves with only the board@ email (which names the recorder) as a trace. Consider flagging the notice when the payee matches the recorder, or a monthly large-payments listing for the board. Reimbursements already refuse self-pay.
+
+- [ ] **B-221 — Drop the Approvals-era leftovers after one release.**
+  (added 2026-11-21 from the large-payment-notification Phase 6; priority: low)
+  After one release with no rollback and a confirmed zero pending rows, drop the co-sign table, the pending paths in ledger queries, unused decision columns and `getEmailsForFeature` if unused. Fold into B-159; decide alongside B-217 (a reader for past board decisions).
+
+- [ ] **B-222 — Make a legacy pending register row read-only.**
+  (added 2026-11-21 from the large-payment-notification Phase 6; priority: low)
+  If a pending row survives, the register still offers Edit and Delete on it. Limit it to read-only (or Delete with reason) so nobody edits money that can no longer be approved. Moot if the release gate reads 0.
+
 - [ ] **B-209 — Santa's Workshop sign-up page reads its dates and drop-off windows from the active real session.**
   (added 2026-11-04 at the user's request; priority: should-do, about a day; **start after the Nov 8 launch, week of Nov 9**, not before: the page is the one families hit on launch day and the real session does not exist until about Nov 5)
   Today `/santas-workshop` (and the workshop paragraph on `/privacy`) read the typed `WORKSHOP_2026` constant in `src/lib/santas-workshop/facts.ts` through `getPublicWorkshopFacts()` (`public-facts.ts`, the existing seam), and the session keeps its own copy of the dates and windows; nothing checks that they agree, so a date edited on the session does not reach the public page. **Quick version (this item):** `getPublicWorkshopFacts()` overlays `dropoffDate`, `photoDate`, `pickupDate` and `windows` from the single **active `kind = 'real'`** session onto the constant, and falls back to the constant when there is none, more than one, a database error, or the overlay fails `validateWorkshopFacts()` (Friday/Saturday/Sunday, consecutive days); a practice session is never read. Sign-up window (`registrationOpens`, `lastSignupDay`), price, pickup hours, place, beneficiaries and the Zeffy share link stay in code. The page stops being database-free (DECISION-120): keep it statically generated with a short `revalidate` (about 300 s, as `/white-cane`), never `force-dynamic`, and keep the static head and metadata state-independent (B-167 note above). Window labels come from the session (they must match the Zeffy answers) and the page formats times from `start`/`end`. **At most one active real session** (user, 2026-11-04): enforce it in the database with a partial unique index on `sw_sessions` (`kind = 'real' AND status = 'active'`, idempotent migration) plus a typed 409 on Activate naming the other active real session, so "the active real session" is never ambiguous; a practice session may still be active alongside it (a practice run can happen while the real session takes sign-ups). Needs a brief Phase 2 (the DB-free page invariant) and Phase 3. Tests: overlay from an active real session; fallback on none, two, practice-only, DB throw and invalid dates; the page source still has no `force-dynamic`. **Full version (a separate item if wanted):** sign-up window, price, share URL and an explicit "public" switch on the session, which needs new `sw_sessions` columns and admin form fields.

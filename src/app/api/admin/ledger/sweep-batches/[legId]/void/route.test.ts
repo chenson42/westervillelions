@@ -81,7 +81,7 @@ describe("responses", () => {
   it.each([
     [404, "not_found"],
     [404, "not_a_sweep"],
-    [409, "pending_use_reject"],
+    [409, "pending_legacy"],
     [409, "already_rejected"],
     [409, "approved"],
     [409, "reconciled"],

@@ -49,7 +49,7 @@ export function voidFailure(status: number | null, body: unknown, labels: FundLa
     if (isVoidBlock(code)) {
       const copy = SWEEP_VOID_BLOCK_COPY[code](labels);
       const stale =
-        code === "pending_use_reject" || code === "already_rejected" || code === "approved" || code === "not_found";
+        code === "pending_legacy" || code === "already_rejected" || code === "approved" || code === "not_found";
       return { message: copy.message, nextStep: copy.nextStep, refresh: stale };
     }
     return { message: SWEEP_VOID_BLOCK_COPY.not_found(labels).message, nextStep: SWEEP_VOID_BLOCK_COPY.not_found(labels).nextStep, refresh: true };
@@ -70,7 +70,7 @@ export function voidSuccessMessage(copiesRemoved: number): string {
 
 /** The state as a short label for the dialog header. */
 export const SWEEP_STATE_LABEL: Record<SweepBatchState, string> = {
-  pending: "Waiting for board approval",
+  pending: "Left pending (older batch)",
   posted: "Posted",
   approved: "Approved by the board",
   rejected: "Rejected",

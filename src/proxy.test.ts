@@ -14,17 +14,17 @@ beforeEach(() => authMock.mockReset());
 describe("proxy signed-out redirect", () => {
   it("preserves the query string in callbackUrl", async () => {
     authMock.mockResolvedValue(null);
-    const res = await proxy(req(`/admin/ledger/approvals?txn=${UUID}`));
+    const res = await proxy(req(`/admin/ledger/budgeting?txn=${UUID}`));
     expect(res.status).toBe(307);
     const loc = new URL(res.headers.get("location")!);
     expect(loc.pathname).toBe("/signin");
-    expect(loc.searchParams.get("callbackUrl")).toBe(`/admin/ledger/approvals?txn=${UUID}`);
+    expect(loc.searchParams.get("callbackUrl")).toBe(`/admin/ledger/budgeting?txn=${UUID}`);
   });
   it("adds no stray ? when there is no query", async () => {
     authMock.mockResolvedValue(null);
-    const res = await proxy(req("/admin/ledger/approvals"));
+    const res = await proxy(req("/admin/ledger/budgeting"));
     const loc = new URL(res.headers.get("location")!);
-    expect(loc.searchParams.get("callbackUrl")).toBe("/admin/ledger/approvals");
+    expect(loc.searchParams.get("callbackUrl")).toBe("/admin/ledger/budgeting");
   });
   it("leaves public paths alone", async () => {
     authMock.mockResolvedValue(null);

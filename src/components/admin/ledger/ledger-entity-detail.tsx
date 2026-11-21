@@ -5,7 +5,7 @@ import type {
   LedgerBankAccount,
   LedgerCategory,
 } from "@/lib/db/schema";
-import type { EntityOverview, PendingApprovalRow, BudgetLineOption } from "@/lib/ledger-queries";
+import type { EntityOverview, BudgetLineOption } from "@/lib/ledger-queries";
 import type { GuardrailFlag } from "@/lib/ledger";
 import FiscalYearSelector from "@/components/admin/ledger/fiscal-year-selector";
 import { fundKindBadge } from "@/lib/ledger-fund-labels";
@@ -25,9 +25,7 @@ interface LedgerEntityDetailProps {
   budgetLines: BudgetLineOption[];
   overview: EntityOverview | null;
   fiscalYears: number[];
-  pendingTxns: PendingApprovalRow[];
   canRecord: boolean;
-  canApprove: boolean;
 }
 
 function formatDollars(cents: number): string {
@@ -76,12 +74,8 @@ export default function LedgerEntityDetail({
   budgetLines,
   overview,
   fiscalYears,
-  pendingTxns,
   canRecord,
-  canApprove,
 }: LedgerEntityDetailProps) {
-  const pendingCount = pendingTxns.length;
-
   return (
     <div className="space-y-6">
       {/* Back to dashboard */}
@@ -109,20 +103,6 @@ export default function LedgerEntityDetail({
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
-          {canApprove && (
-            <Link
-              href="/admin/ledger/approvals"
-              className="relative inline-flex items-center border-2 border-lions-blue text-lions-blue px-4 py-2.5 rounded-lg text-sm font-semibold hover:bg-lions-blue/5 transition focus:outline-none focus:ring-2 focus:ring-lions-blue min-h-[44px]"
-            >
-              Approvals
-              {pendingCount > 0 && (
-                <span className="ml-2 inline-flex items-center justify-center min-w-[1.25rem] h-5 rounded-full bg-yellow-400 text-yellow-900 text-xs font-bold px-1">
-                  {pendingCount}
-                </span>
-              )}
-            </Link>
-          )}
-
           {canRecord && (
             <TransactionFormDialog
               entityId={entity.id}
@@ -271,7 +251,7 @@ export default function LedgerEntityDetail({
                     {fs.pendingExpenseCents > 0 && (
                       <div className="mt-2 pt-2 border-t border-gray-100 flex items-center justify-between text-xs">
                         <p className="text-yellow-700">
-                          Encumbered (pending approval)
+                          Encumbered (pending)
                         </p>
                         <p className="font-semibold text-yellow-700 tabular-nums">
                           -{formatDollars(fs.pendingExpenseCents)}
@@ -317,7 +297,7 @@ export default function LedgerEntityDetail({
         )}
       </div>
 
-      {/* Quick links: Reimbursements + Approvals + Reports */}
+      {/* Quick links: Reimbursements + Reports */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <Link
           href="/admin/ledger/reimbursements"
@@ -328,24 +308,6 @@ export default function LedgerEntityDetail({
             <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
           </svg>
         </Link>
-        {canApprove && (
-          <Link
-            href="/admin/ledger/approvals"
-            className="flex items-center justify-between rounded-2xl bg-white shadow-sm px-5 py-3 hover:shadow-md transition focus:outline-none focus:ring-2 focus:ring-lions-blue"
-          >
-            <span className="text-sm font-medium text-gray-900 flex items-center gap-2">
-              Pending Approvals
-              {pendingCount > 0 && (
-                <span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 rounded-full bg-yellow-400 text-yellow-900 text-xs font-bold px-1">
-                  {pendingCount}
-                </span>
-              )}
-            </span>
-            <svg className="h-4 w-4 text-gray-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-            </svg>
-          </Link>
-        )}
         <Link
           href={`/admin/ledger/reports?entity=${resolvedSlug}&fy=${fiscalYear}`}
           className="flex items-center justify-between rounded-2xl bg-white shadow-sm px-5 py-3 hover:shadow-md transition focus:outline-none focus:ring-2 focus:ring-lions-blue"

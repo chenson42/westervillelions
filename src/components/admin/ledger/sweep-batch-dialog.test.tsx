@@ -77,12 +77,12 @@ describe("SweepBatchDialogBody states", () => {
     expect(html).toContain(">Close<");
   });
 
-  it("pending: names the state, the carrier's next step, links to Approvals, and offers no Void", () => {
+  it("pending: names the state, the carrier's next step, and offers no Void", () => {
     const html = body({ detail: detail({ status: "pending" }) });
     const t = text(html);
-    expect(t).toContain("Waiting for board approval");
+    expect(t).toContain("Left pending (older batch)");
     expect(t).toContain(sweepBatchNextStep("pending"));
-    expect(html).toContain(`/admin/ledger/approvals?txn=${LEG}`);
+    expect(html).not.toContain("/admin/ledger/approvals");
     expect(html).not.toContain("Void this batch");
   });
 
@@ -139,7 +139,7 @@ describe("every SweepVoidBlock renders its message and next step (B3)", () => {
 
   it("covers all ten codes", () => {
     expect(BLOCKS.sort()).toEqual(
-      ["already_rejected", "approved", "matched", "not_a_sweep", "not_found", "pending_use_reject", "period_filed", "prior_fiscal_year", "receipt_sent", "reconciled"],
+      ["already_rejected", "approved", "matched", "not_a_sweep", "not_found", "pending_legacy", "period_filed", "prior_fiscal_year", "receipt_sent", "reconciled"],
     );
   });
 
@@ -160,7 +160,7 @@ describe("every SweepVoidBlock renders its message and next step (B3)", () => {
   });
 
   it("a state that moved under the viewer asks for a refresh; a data refusal does not", () => {
-    for (const code of ["pending_use_reject", "already_rejected", "approved", "not_found"] as const) {
+    for (const code of ["pending_legacy", "already_rejected", "approved", "not_found"] as const) {
       expect(voidFailure(409, { code }, LABELS).refresh).toBe(true);
     }
     for (const code of ["reconciled", "matched", "receipt_sent", "prior_fiscal_year", "period_filed"] as const) {

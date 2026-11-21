@@ -436,7 +436,7 @@ describe("itemized sweep guards (B-172 Increment 2a)", () => {
   it("a pending leg's refusal points to Reject; a posted one to Void", async () => {
     sweepState.role = { isLeg: true, hasLiveCopy: false, hasAnyCopy: false };
     s.selectQueue = [[txn({ status: "pending", approvedAt: null })]];
-    expect((await (await DELETE(req({ reason: REASON }), params())).json()).error).toMatch(/Reject it from Approvals/);
+    expect((await (await DELETE(req({ reason: REASON }), params())).json()).error).toMatch(/before approvals were retired/);
     s.selectQueue = [[txn({ status: "posted", approvedAt: null })]];
     expect((await (await DELETE(req({ reason: REASON }), params())).json()).error).toMatch(/Void it/);
   });

@@ -20,16 +20,16 @@ import { signInAsAdmin } from "./helpers/auth";
  * The sweep builder UI (B-172 Increment 2b, pass 1).
  * docs/work-log/2026-10-17-itemized-sweep-inc2b-sweep-batch-ui.md.
  *
- * Covers: a record user's select, review and post (posts now, and goes pending
- * over the threshold); a wrong typed amount blocks Post and shows the
+ * Covers: a record user's select, review and post (always posts now; over the
+ * notice threshold the board@ email is queued, DECISION-130); a wrong typed amount blocks Post and shows the
  * difference; a future date is refused; `?sweep=` preselects; a prior-year gift
  * asks for a reason; a manage user marks and unmarks a closeout; a user without
  * `ledger.record` is redirected; 360px has no horizontal page scroll.
  *
  * Fixtures are direct DB inserts on the dev DB (never prod), tagged
- * "QATEST E2E Sweep Builder"; the one extra user is example.invalid. A pending
- * batch queues approver mails that are `blocked_non_production`; the new ones
- * are deleted in cleanup. Serial, one worker (see playwright.config.ts).
+ * "QATEST E2E Sweep Builder"; the one extra user is example.invalid. A batch over
+ * the notice threshold queues a board@ mail that is `blocked_non_production`
+ * (never a real send); the new ones are deleted in cleanup. Serial, one worker (see playwright.config.ts).
  */
 
 test.describe.configure({ mode: "serial" });
@@ -70,7 +70,7 @@ async function cleanup(): Promise<void> {
   const queued = emailBaseline.length > 0
     ? await db.select({ id: emailQueue.id, subject: emailQueue.subject }).from(emailQueue).where(notInArray(emailQueue.id, emailBaseline))
     : [];
-  const ours = queued.filter((q) => q.subject.startsWith("Sweep pending your approval")).map((q) => q.id);
+  const ours = queued.filter((q) => q.subject.startsWith("Large payment recorded")).map((q) => q.id);
   if (ours.length > 0) await db.delete(emailQueue).where(inArray(emailQueue.id, ours));
 }
 
@@ -155,20 +155,35 @@ test.describe("sweep builder (Increment 2b)", () => {
     expect(leg.amountCents).toBe(g.total);
   });
 
-  test("should send a batch over the approval threshold to the board as pending", async ({ page }) => {
+  test("should post a batch over the notice threshold at once and tell the recorder the board was notified", async ({ page }) => {
     await signInAsAdmin(page);
+    const queueBefore = (await db.select({ id: emailQueue.id }).from(emailQueue)).map((r) => r.id);
     const each = Math.floor(thresholdCents / 2) + 100;
     const g = await gifts(2, each);
     await review(page, g.ids);
-    await expect(page.getByText("goes to the board")).toBeVisible();
+    await expect(page.getByText("the board is emailed").first()).toBeVisible();
     await page.locator("#sweep-bank-amount").fill(dollars(g.total));
     await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
     await page.getByRole("button", { name: "Post sweep" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Post sweep" }).click();
-    await expect(page.getByRole("heading", { name: "Sent to the board for approval" })).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByRole("heading", { name: "Sweep posted" })).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByText("Sent to the board for approval")).toHaveCount(0);
     const copies = await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids));
     expect(copies).toHaveLength(2);
-    expect(copies.every((c) => c.status === "pending")).toBe(true);
+    expect(copies.every((c) => c.status === "posted")).toBe(true);
+    const leg = (await db.select().from(ledgerTransactions).where(eq(ledgerTransactions.id, copies[0].sweepLegTxnId!)))[0];
+    expect(leg.status).toBe("posted");
+    expect(leg.approvedAt, "no approval stamp on a new row").toBeNull();
+
+    // Exactly one notice, to board@, queued and blocked (never a real send outside production).
+    const queued = (await db.select().from(emailQueue)).filter(
+      (q) => !queueBefore.includes(q.id) && q.subject.startsWith("Large payment recorded"),
+    );
+    expect(queued).toHaveLength(1);
+    expect(queued[0].to).toBe("board@westervillelions.org");
+    expect(queued[0].status).toBe("blocked_non_production");
+    expect(queued[0].html).not.toContain(`${TAG} Donor`);
+    expect(queued[0].html).not.toContain(`${TAG} gift`);
   });
 
   test("should send exactly one create when Post is double-clicked, and never read as a failure", async ({ page }) => {

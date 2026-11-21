@@ -1,13 +1,9 @@
-import Link from "next/link";
 import type { FundLabels } from "@/lib/ledger-fund-labels";
 import { SWEEP_FIFO_LINE } from "../sweep-builder-logic";
 
-const linkClass =
-  "text-lions-blue hover:underline focus:outline-none focus:ring-2 focus:ring-lions-blue rounded";
-
 /**
  * Sweeping to the Foundation (guide, B-172 Increment 2b). The itemized sweep:
- * how a batch is built and reviewed, the board's approval, void and why an
+ * how a batch is built and reviewed, the board notice, void and why an
  * approved batch cannot be voided, the "already handled" closeout for gifts the
  * earlier single-amount sweep covered, and the FIFO wording. Fund names come
  * from `labels`; this file types none. Donors are not named anywhere in it.
@@ -60,29 +56,15 @@ export default function ItemizedSweepSection({ labels }: { labels: FundLabels })
       </p>
 
       <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">
-        Board approval
+        Board notice
       </h3>
-      <ul className="mt-2 space-y-2 text-sm text-gray-700 list-disc pl-5">
-        <li>
-          A sweep at or below the board approval threshold (see Ledger settings) posts at once. A larger
-          one waits on <Link href="/admin/ledger/approvals" className={linkClass}>Approvals</Link>{" "}
-          as a single item.
-        </li>
-        <li>
-          The approver sees a summary only: the number of gifts, the total, the dates, a line per
-          category, who recorded it and the minute. No donor, party or memo is shown. One approval or
-          rejection decides the whole batch; individual gifts cannot be decided separately.
-        </li>
-        <li>
-          Whoever recorded the sweep cannot approve it. Every approver is emailed when a sweep goes to the
-          board; the app says &ldquo;Emailed&rdquo;, never &ldquo;Delivered&rdquo;, because it cannot see
-          whether a message arrived.
-        </li>
-        <li>
-          Rejecting a batch frees all of its gifts to be swept again. The rejected batch stays on the
-          register as a record.
-        </li>
-      </ul>
+      <p className="mt-2 text-sm text-gray-700">
+        A sweep posts at once. If its total is more than the large payment notice threshold (see
+        Ledger settings), the board@ group is emailed a short summary: the number of gifts, the total,
+        the sweep date and the two funds. No donor, party or memo is included. The app says
+        &ldquo;Emailed&rdquo;, never &ldquo;Delivered&rdquo;, because it cannot see whether a message
+        arrived.
+      </p>
 
       <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">
         Voiding a batch
@@ -107,7 +89,7 @@ export default function ItemizedSweepSection({ labels }: { labels: FundLabels })
           dialog says which and what to do.
         </li>
         <li>
-          A pending batch is not voided; reject it from Approvals.
+          A batch left pending before approvals were retired cannot be voided here; ask the site administrator.
         </li>
       </ul>
 
