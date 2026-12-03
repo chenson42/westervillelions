@@ -307,3 +307,47 @@ describe("POST /api/admin/ledger/categories — mirrorsCategoryId", () => {
     expect(validateMirrorWrite).not.toHaveBeenCalled();
   });
 });
+
+// B-223: a locked budget freezes amounts, not the category list.
+describe("POST /api/admin/ledger/categories — locked budget (B-223)", () => {
+  beforeEach(() => {
+    insertValues.mockReset();
+    vi.mocked(assertBudgetUnlocked).mockReset();
+    vi.mocked(getFunds).mockResolvedValue([{ kind: "administrative" }] as never);
+    vi.mocked(getCategories).mockResolvedValue([]);
+    vi.mocked(assertBudgetUnlocked).mockResolvedValue({
+      ok: false,
+      error: "This budget is locked. Unlock it to make changes.",
+      status: 409,
+    } as never);
+  });
+
+  it("creates the category while the budget is locked, without consulting the lock", async () => {
+    holdOnly(FEATURES.LEDGER_MANAGE);
+
+    const response = await POST(postRequest({ countsAsGiving: false }));
+
+    expect(response.status).toBe(200);
+    expect(insertValues).toHaveBeenCalledTimes(1);
+    expect(assertBudgetUnlocked).not.toHaveBeenCalled();
+  });
+
+  it("accepts a request with no fiscalYear", async () => {
+    holdOnly(FEATURES.LEDGER_MANAGE);
+
+    const response = await POST(postRequest({ fiscalYear: undefined }));
+
+    expect(response.status).toBe(200);
+    expect(insertValues).toHaveBeenCalledTimes(1);
+  });
+
+  it("still 400s on an invalid fiscalYear and writes nothing", async () => {
+    holdOnly(FEATURES.LEDGER_MANAGE);
+
+    for (const fiscalYear of ["2027", 2027.5, 1999, 2101]) {
+      const response = await POST(postRequest({ fiscalYear }));
+      expect(response.status).toBe(400);
+    }
+    expect(insertValues).not.toHaveBeenCalled();
+  });
+});

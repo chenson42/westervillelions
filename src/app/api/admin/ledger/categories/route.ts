@@ -49,9 +49,10 @@
  * Body:
  * {
  *   entityId: string;
- *   fiscalYear: number;        // integer 2000-2100; used ONLY for the lock
- *                              // check (assertBudgetUnlocked) — not persisted,
- *                              // ledgerCategories has no fiscalYear column.
+ *   fiscalYear?: number;       // optional, integer 2000-2100 when sent; not
+ *                              // used or persisted (B-223: creation no longer
+ *                              // checks the budget lock). Kept so existing
+ *                              // clients need no change.
  *   fundKind: 'administrative' | 'activity' | 'charitable' | 'scholarship';
  *   flow: 'income' | 'expense';
  *   name: string;              // required, trimmed, non-empty
@@ -63,16 +64,23 @@
  * Response 200:
  * { id, name, fundKind, flow, sortOrder, countsAsGiving, form990Line, isActive: true }
  *
+ * B-223 (2026-12-03): creating a category never checks the budget lock. A
+ * new category carries no amount (DECISION-044 above), so it cannot change an
+ * approved budget; it shows as an unbudgeted line. A locked budget freezes
+ * amounts, not the category list — the same reasoning that lets deactivate
+ * ignore locks (DECISION-066). Every amount write still calls
+ * assertBudgetUnlocked().
+ *
  * Errors:
- *   400 — missing/invalid entityId/fiscalYear/fundKind/flow, fundKind doesn't
+ *   400 — missing/invalid entityId/fundKind/flow, an invalid fiscalYear, fundKind doesn't
  *         match any active fund of that kind for the entity, or
  *         validateCategoryCreateInput rejects the name/flow.
  *   401 — not authenticated
  *   403 — forbidden (neither LEDGER_MANAGE nor BUDGET_EDIT, or a manage-only
  *         field sent without LEDGER_MANAGE); the message is plain language
  *   404 — entity not found
- *   409 — budget for (entityId, fiscalYear) is locked, or a case-insensitive
- *         duplicate name already exists for this (entityId, fundKind, flow).
+ *   409 — a case-insensitive duplicate name already exists for this
+ *         (entityId, fundKind, flow).
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -81,7 +89,7 @@ import { db } from "@/lib/db";
 import { ledgerCategories } from "@/lib/db/schema";
 import { hasAnyFeature, hasFeature } from "@/lib/permissions-server";
 import { BUDGET_WRITE_FEATURES, FEATURES } from "@/lib/permissions";
-import { getEntityById, getFunds, getCategories, assertBudgetUnlocked } from "@/lib/ledger-queries";
+import { getEntityById, getFunds, getCategories } from "@/lib/ledger-queries";
 import {
   listCategoriesForAdmin,
   toCategoryDTO,
@@ -161,11 +169,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "entityId is required" }, { status: 400 });
     }
     if (
-      fiscalYear === undefined ||
-      typeof fiscalYear !== "number" ||
+      fiscalYear !== undefined &&
+      (typeof fiscalYear !== "number" ||
       !Number.isInteger(fiscalYear) ||
       fiscalYear < 2000 ||
-      fiscalYear > 2100
+      fiscalYear > 2100)
     ) {
       return NextResponse.json(
         { error: "fiscalYear must be an integer between 2000 and 2100" },
@@ -240,11 +248,6 @@ export async function POST(request: NextRequest) {
         { error: `No active fund of kind '${fundKind}' exists for this entity` },
         { status: 400 },
       );
-    }
-
-    const lock = await assertBudgetUnlocked(entityId, fiscalYear);
-    if (!lock.ok) {
-      return NextResponse.json({ error: lock.error }, { status: lock.status });
     }
 
     const existing = await getCategories(entityId, { fundKind, flow });
