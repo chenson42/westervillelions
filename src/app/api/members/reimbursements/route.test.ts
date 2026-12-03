@@ -20,7 +20,7 @@ vi.mock("@/lib/ledger-queries", () => ({
   getEmailsForFeature: vi.fn(),
   getReimbursementWithMember: vi.fn(),
 }));
-vi.mock("@/lib/email", () => ({ sendBulkMemberEmail: vi.fn() }));
+vi.mock("@/lib/email", () => ({ sendBulkMemberEmail: vi.fn(), sendEmail: vi.fn() }));
 vi.mock("@/lib/board-positions", () => ({ resolveTreasurer: vi.fn() }));
 vi.mock("@/lib/email-compose", () => ({
   escapeHtml: (s: string) => s.replace(/</g, "&lt;").replace(/>/g, "&gt;"),
@@ -32,8 +32,9 @@ import { POST } from "./route";
 import { auth } from "@/lib/auth";
 import { FEATURES } from "@/lib/permissions";
 import { getEmailsForFeature, getReimbursementWithMember } from "@/lib/ledger-queries";
-import { sendBulkMemberEmail } from "@/lib/email";
+import { sendBulkMemberEmail, sendEmail } from "@/lib/email";
 import { resolveTreasurer } from "@/lib/board-positions";
+import { BOARD_EMAIL } from "@/lib/club-contacts";
 
 const treasurerOk = {
   ok: true as const,
@@ -78,6 +79,8 @@ beforeEach(() => {
   vi.mocked(sendBulkMemberEmail).mockResolvedValue({
     results: [{ to: "treasurer@example.com", success: true }],
   } as never);
+  vi.mocked(sendEmail).mockReset();
+  vi.mocked(sendEmail).mockResolvedValue({ success: true } as never);
   vi.restoreAllMocks();
   warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -179,5 +182,58 @@ describe("failure isolation", () => {
     } as never);
     await POST(req());
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("board notice (2026-12-03)", () => {
+  it("sends one informational message to the BOARD_EMAIL constant, escaped", async () => {
+    const res = await POST(req({ description: "<b>x</b>", beneficiaryCause: "<i>c</i>" }));
+    expect(res.status).toBe(201);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    const arg = vi.mocked(sendEmail).mock.calls[0][0];
+    expect(arg.to).toBe(BOARD_EMAIL);
+    expect(arg).not.toHaveProperty("cc");
+    expect(arg).not.toHaveProperty("bcc");
+    expect(arg.subject).toContain("$45.00");
+    expect(arg.html).toContain("Pat Member");
+    expect(arg.html).toContain("&lt;b&gt;x&lt;/b&gt;");
+    expect(arg.html).toContain("&lt;i&gt;c&lt;/i&gt;");
+    expect(arg.html).not.toContain("<b>x");
+    expect(arg.html).toContain("no action is needed from the board");
+    // The treasurer's action email is unchanged and separate.
+    expect(sendBulkMemberEmail).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendBulkMemberEmail).mock.calls[0][0].recipients.map((r) => r.to)).not.toContain(BOARD_EMAIL);
+  });
+
+  it("is still sent when the treasurer email throws, and still 201", async () => {
+    vi.mocked(sendBulkMemberEmail).mockRejectedValue(new Error("boom"));
+    const res = await POST(req());
+    expect(res.status).toBe(201);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("is still sent when there are no treasurer recipients", async () => {
+    vi.mocked(getEmailsForFeature).mockResolvedValue([]);
+    vi.mocked(resolveTreasurer).mockResolvedValue({ ok: false, reason: "none" });
+    await POST(req());
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to 'A member' when the member row is missing", async () => {
+    vi.mocked(getReimbursementWithMember).mockResolvedValue(null as never);
+    await POST(req());
+    expect(vi.mocked(sendEmail).mock.calls[0][0].html).toContain("A member has submitted");
+  });
+
+  it("a throwing or failed board send is still 201 and logs the id without an address", async () => {
+    vi.mocked(sendEmail).mockRejectedValue(new Error("boom"));
+    expect((await POST(req())).status).toBe(201);
+    vi.mocked(sendEmail).mockResolvedValue({ success: false, error: "x" } as never);
+    expect((await POST(req())).status).toBe(201);
+    const logged = allLogArgs(error);
+    expect(logged).toContain("board notice threw");
+    expect(logged).toContain("board notice failed");
+    expect(logged).toContain("r-new");
+    expect(logged).not.toContain("@");
   });
 });

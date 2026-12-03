@@ -20,6 +20,13 @@
  * submitter, treasurer lacks ledger.record) every ledger.record holder except
  * the submitter. Tolerant, never fails the 201. Not a durable-claim path.
  *
+ * Board notice (2026-12-03): one informational message also goes to the
+ * BOARD_EMAIL constant through sendEmail() (never an address from input; no
+ * cc/bcc), in its own try so a failure of either email never affects the other
+ * or the 201. It asks the board for nothing: the treasurer still pays or
+ * rejects (DECISION-106). board@ is a club list, so outside production
+ * sendEmail() queues it as blocked_non_production. Not a durable-claim path.
+ *
  * Body:
  * {
  *   amountCents: number;        // > 0 and <= 1_000_000 ($10,000 ceiling)
@@ -44,7 +51,8 @@ import {
 } from "@/lib/ledger-queries";
 import { pickReimbursementNotifyRecipients } from "@/lib/ledger";
 import { resolveTreasurer } from "@/lib/board-positions";
-import { sendBulkMemberEmail } from "@/lib/email";
+import { sendBulkMemberEmail, sendEmail } from "@/lib/email";
+import { BOARD_EMAIL } from "@/lib/club-contacts";
 import { escapeHtml, getFromEmail, getAppUrl } from "@/lib/email-compose";
 import { FEATURES } from "@/lib/permissions";
 import { RECEIPT_KEY_REGEX } from "@/lib/receipt-storage";
@@ -172,6 +180,8 @@ export async function POST(request: NextRequest) {
       })
       .returning({ id: ledgerReimbursements.id });
 
+    let submitterName = "A member";
+
     // E-2: Notify the treasurer (fallback: other ledger.record holders) that a
     // request is waiting (DECISION-106). Isolated from the DB write: nothing in
     // here may fail the 201. Not a durable-claim path (no sentAt / unique
@@ -179,6 +189,9 @@ export async function POST(request: NextRequest) {
     // they are visible at /admin/email-queue.
     try {
       const row = await getReimbursementWithMember(newReimb.id);
+      if (row) {
+        submitterName = `${row.memberFirstName} ${row.memberLastName}`.trim() || "A member";
+      }
       const [treasurer, recordHolderEmails] = await Promise.all([
         resolveTreasurer(),
         getEmailsForFeature(FEATURES.LEDGER_RECORD),
@@ -206,9 +219,6 @@ export async function POST(request: NextRequest) {
         const fromEmail = getFromEmail();
         const amountDollars = (amountCents / 100).toFixed(2);
         const appUrl = getAppUrl();
-        const submitterName = row
-          ? `${row.memberFirstName} ${row.memberLastName}`.trim()
-          : "A member";
 
         // escapeHtml() on every member-supplied field (submitter name,
         // description, cause) — an omitted escaper copy once sent member text
@@ -247,6 +257,38 @@ export async function POST(request: NextRequest) {
       }
     } catch (e) {
       console.warn("[Reimbursement notify] threw", {
+        reimbursementId: newReimb.id,
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
+
+    // Board notice: informational, one message to the board list. Its own try,
+    // after the treasurer email, so neither can stop the other or the 201.
+    // escapeHtml() on every member-supplied field, as above.
+    try {
+      const amountDollars = (amountCents / 100).toFixed(2);
+      const appUrl = getAppUrl();
+      const boardHtml = `<p>${escapeHtml(submitterName)} has submitted a reimbursement request.</p>
+<ul>
+  <li><strong>Submitted by:</strong> ${escapeHtml(submitterName)}</li>
+  <li><strong>Amount:</strong> $${amountDollars}</li>
+  <li><strong>Description:</strong> ${escapeHtml(description)}</li>
+  ${beneficiaryCause ? `<li><strong>Cause:</strong> ${escapeHtml(beneficiaryCause)}</li>` : ""}
+</ul>
+<p>This is for your information; no action is needed from the board. The treasurer pays or rejects the request, and paid requests are listed at <a href="${appUrl}/admin/ledger/reimbursements">${appUrl}/admin/ledger/reimbursements</a>.</p>`;
+      const boardResult = await sendEmail({
+        to: BOARD_EMAIL,
+        from: getFromEmail(),
+        subject: `Reimbursement request submitted — $${amountDollars}`,
+        html: boardHtml,
+      });
+      if (!boardResult.success) {
+        console.error("[Reimbursement notify] board notice failed", {
+          reimbursementId: newReimb.id,
+        });
+      }
+    } catch (e) {
+      console.error("[Reimbursement notify] board notice threw", {
         reimbursementId: newReimb.id,
         message: e instanceof Error ? e.message : String(e),
       });

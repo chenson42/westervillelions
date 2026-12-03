@@ -49,8 +49,9 @@ export default function ReimbursementsSection() {
         least two people with that permission.
       </p>
       <p className="mt-3 text-sm text-gray-700">
-        A reimbursement you mark paid for more than the large payment notice threshold also emails
-        the board@ group once.
+        Every new request also emails the board@ group a short notice (who, how much, what for)
+        that asks the board for nothing. A reimbursement you mark paid for more than the large
+        payment notice threshold also emails the board@ group once.
       </p>
       <p className="mt-3 text-sm text-gray-700">
         Requests the board approved under the old process still appear under{" "}
