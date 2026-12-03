@@ -38,7 +38,8 @@ import {
   type LedgerReconciliationMatch,
 } from "@/lib/db/schema";
 import { eq, and, isNull, inArray, desc, asc, sql } from "drizzle-orm";
-import type { ExistingSessionPeriod } from "@/lib/reconciliation";
+import type { ExistingSessionPeriod, OutOfPeriodStatus } from "@/lib/reconciliation";
+import { classifyOutOfPeriodLines } from "@/lib/reconciliation";
 
 // ---------------------------------------------------------------------------
 // Session list (audit-trail view)
@@ -800,4 +801,52 @@ export async function discardOpenSession(input: {
 
     return { outcome: "discarded" as const, sessionId, bankLineCount, matchCount };
   });
+}
+
+/**
+ * For each out-of-period bank line of a session: is it reconciled in another
+ * session, sitting unmatched in another session's period, or in no session's
+ * period at all (2026-12-03; see classifyOutOfPeriodLines). Two queries, no
+ * N+1. Returned as a plain object so the page can hand it to the client grid.
+ */
+export async function getOutOfPeriodStatuses(
+  sessionId: string,
+  bankAccountId: string,
+): Promise<Record<string, OutOfPeriodStatus>> {
+  const outOfPeriod = await db
+    .select({
+      id: ledgerBankLines.id,
+      postingDate: ledgerBankLines.postingDate,
+      description: ledgerBankLines.description,
+      amountCents: ledgerBankLines.amountCents,
+      checkOrSlipNumber: ledgerBankLines.checkOrSlipNumber,
+    })
+    .from(ledgerBankLines)
+    .where(and(eq(ledgerBankLines.sessionId, sessionId), eq(ledgerBankLines.inStatementPeriod, false)));
+  if (outOfPeriod.length === 0) return {};
+
+  const dates = outOfPeriod.map((l) => l.postingDate).sort();
+  const elsewhere = await db
+    .select({
+      id: ledgerBankLines.id,
+      postingDate: ledgerBankLines.postingDate,
+      description: ledgerBankLines.description,
+      amountCents: ledgerBankLines.amountCents,
+      checkOrSlipNumber: ledgerBankLines.checkOrSlipNumber,
+      sessionId: ledgerBankLines.sessionId,
+      periodStart: ledgerReconciliationSessions.statementPeriodStart,
+      matched: sql<boolean>`exists (select 1 from ${ledgerReconciliationMatches} where ${ledgerReconciliationMatches.bankLineId} = ${ledgerBankLines.id})`,
+    })
+    .from(ledgerBankLines)
+    .innerJoin(ledgerReconciliationSessions, eq(ledgerReconciliationSessions.id, ledgerBankLines.sessionId))
+    .where(
+      and(
+        eq(ledgerBankLines.bankAccountId, bankAccountId),
+        eq(ledgerBankLines.inStatementPeriod, true),
+        sql`${ledgerBankLines.sessionId} <> ${sessionId}`,
+        sql`${ledgerBankLines.postingDate} between ${dates[0]} and ${dates[dates.length - 1]}`,
+      ),
+    );
+
+  return Object.fromEntries(classifyOutOfPeriodLines(outOfPeriod, elsewhere));
 }

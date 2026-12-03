@@ -9,8 +9,12 @@ import {
   getCandidateTransactionsForMatching,
   getTieOutAssembly,
   getMatchedTransactionsForSession,
+  getOutOfPeriodStatuses,
 } from "@/lib/reconciliation-queries";
 import { computeTieOut } from "@/lib/reconciliation";
+import { summarizeOutstanding } from "@/lib/reconciliation-outstanding";
+import ReconciliationOutstandingPanel from "@/components/admin/ledger/reconciliation-outstanding-panel";
+import { formatCalendarDate } from "@/lib/format-date";
 import { getFunds, getCategories } from "@/lib/ledger-queries";
 import ReconciliationCsvUpload from "@/components/admin/ledger/reconciliation-csv-upload";
 import ReconciliationTieOutSummary from "@/components/admin/ledger/reconciliation-tie-out-summary";
@@ -62,14 +66,22 @@ export default async function ReconciliationSessionDetailPage({
   const reconSession = await getReconciliationSessionById(sessionId);
   if (!reconSession) notFound();
 
-  const [bankLines, candidateTransactions, tieOutAssembly, funds, categories, matchedTransactions] =
-    await Promise.all([
+  const [
+    bankLines,
+    candidateTransactions,
+    tieOutAssembly,
+    funds,
+    categories,
+    matchedTransactions,
+    outOfPeriodStatuses,
+  ] = await Promise.all([
       getBankLinesForSession(sessionId),
       getCandidateTransactionsForMatching(reconSession.bankAccountId),
       getTieOutAssembly(sessionId),
       getFunds(reconSession.entityId),
       getCategories(reconSession.entityId),
       getMatchedTransactionsForSession(sessionId),
+      getOutOfPeriodStatuses(sessionId, reconSession.bankAccountId),
     ]);
 
   const tieOut = computeTieOut({
@@ -77,6 +89,14 @@ export default async function ReconciliationSessionDetailPage({
     closingBalanceCents: reconSession.closingBalanceCents,
     matchedLineAmountsCents: tieOutAssembly.matchedLineAmountsCents,
     unmatchedInPeriodCount: tieOutAssembly.unmatchedInPeriodBankLineIds.length,
+  });
+
+  // Book side: recorded on this account, not cleared by any bank row
+  // (2026-12-03). Same list the Match picker uses; no extra query.
+  const outstanding = summarizeOutstanding(candidateTransactions, {
+    start: reconSession.statementPeriodStart,
+    end: reconSession.statementPeriodEnd,
+    closingBalanceCents: reconSession.closingBalanceCents,
   });
 
   const isOpen = reconSession.status === "open";
@@ -149,6 +169,13 @@ export default async function ReconciliationSessionDetailPage({
         isOpen={isOpen}
         canRecord={canRecord}
         bankAccountId={reconSession.bankAccountId}
+        outOfPeriodStatuses={outOfPeriodStatuses}
+      />
+
+      <ReconciliationOutstandingPanel
+        summary={outstanding}
+        closingBalanceCents={reconSession.closingBalanceCents}
+        periodEndLabel={formatCalendarDate(reconSession.statementPeriodEnd, "long")}
       />
     </div>
   );

@@ -146,7 +146,7 @@ beforeEach(() => {
 
 describe("POST .../match — batch commits atomically", () => {
   it("inserts all N match rows sharing bankLineId in ONE db.transaction() call", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 69_600 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 69_600, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 19_200 },
       { id: "txn-b", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 38_400 },
@@ -181,7 +181,7 @@ describe("POST .../match — batch commits atomically", () => {
 
 describe("POST .../match — exact-sum enforced", () => {
   it("rejects a batch 1 cent SHORT of the bank line amount with a 400 and positive deltaCents", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 10_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 10_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 9_999 },
     ] as never);
@@ -195,7 +195,7 @@ describe("POST .../match — exact-sum enforced", () => {
   });
 
   it("rejects a batch 1 cent OVER the bank line amount with a 400 and negative deltaCents", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 10_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 10_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 10_001 },
     ] as never);
@@ -215,7 +215,7 @@ describe("POST .../match — exact-sum enforced", () => {
 
 describe("POST .../match — an ineligible row rejects the whole batch", () => {
   it("rejects the whole batch when one transaction is already matched to a different bank line (409), inserting nothing", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 20_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 20_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 10_000 },
       { id: "txn-b", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 10_000 },
@@ -231,7 +231,7 @@ describe("POST .../match — an ineligible row rejects the whole batch", () => {
   });
 
   it("rejects the whole batch when one transaction belongs to a different bank account (400), inserting nothing", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 20_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 20_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 10_000 },
       { id: "txn-b", status: "posted", bankAccountId: "OTHER-account", reconciled: false, flow: "income", amountCents: 10_000 },
@@ -246,7 +246,7 @@ describe("POST .../match — an ineligible row rejects the whole batch", () => {
   });
 
   it("rejects the whole batch when one transaction is already reconciled (409), inserting nothing", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 20_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 20_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 10_000 },
       { id: "txn-b", status: "posted", bankAccountId: "account-1", reconciled: true, flow: "income", amountCents: 10_000 },
@@ -267,7 +267,7 @@ describe("POST .../match — an ineligible row rejects the whole batch", () => {
 
 describe("POST .../match — expense-side batch (debit line <-> N expense rows)", () => {
   it("matches a negative (debit) bank line against 2 expense rows whose positive amounts sum (signed negative) to the line amount exactly", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: -15_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: -15_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "expense", amountCents: 9_000 },
       { id: "txn-b", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "expense", amountCents: 6_000 },
@@ -286,7 +286,7 @@ describe("POST .../match — expense-side batch (debit line <-> N expense rows)"
   });
 
   it("rejects a mixed sign mismatch (expense rows under a debit line) with the correct delta", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: -15_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: -15_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "expense", amountCents: 9_000 },
     ] as never);
@@ -318,7 +318,7 @@ describe("POST .../match — request body validation", () => {
   });
 
   it("rejects when the bank line already has a match (whole-set semantics, unchanged from single-match route)", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 10_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 10_000, inStatementPeriod: true } as never);
     vi.mocked(getMatchForBankLine).mockResolvedValue({ id: "existing-match" } as never);
 
     const res = await callRoute({ bankLineId: "line-1", transactionIds: ["txn-a"] });
@@ -333,7 +333,7 @@ describe("POST .../match — request body validation", () => {
 
 describe("POST .../match — locked re-verification (B-105)", () => {
   function stageHappy() {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 5_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 5_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 5_000 },
     ] as never);
@@ -364,7 +364,7 @@ describe("POST .../match — locked re-verification (B-105)", () => {
   });
 
   it("one mismatching row rejects the whole batch with nothing inserted — regression for F1 (match-route race lands a cross-entity row in a Foundation session)", async () => {
-    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 3_000 } as never);
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 3_000, inStatementPeriod: true } as never);
     vi.mocked(getTransactionsByIds).mockResolvedValue([
       { id: "txn-a", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 1_000 },
       { id: "txn-b", status: "posted", bankAccountId: "account-1", reconciled: false, flow: "income", amountCents: 2_000 },
@@ -393,6 +393,16 @@ describe("POST .../match — locked re-verification (B-105)", () => {
     mockTxState.lockedRows = [];
     const res = await callRoute({ bankLineId: "line-1", transactionIds: ["txn-a"] });
     expect(res.status).toBe(409);
+    expect(mockTxState.insertValues).toBeUndefined();
+  });
+});
+
+describe("POST .../match — out-of-period line (2026-12-03)", () => {
+  it("409 out_of_period and no insert: the line is a copy another month owns", async () => {
+    vi.mocked(getBankLineById).mockResolvedValue({ id: "line-1", amountCents: 10_000, inStatementPeriod: false } as never);
+    const res = await callRoute({ bankLineId: "line-1", transactionIds: ["txn-a"] });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("out_of_period");
     expect(mockTxState.insertValues).toBeUndefined();
   });
 });

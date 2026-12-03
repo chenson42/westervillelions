@@ -9,6 +9,7 @@ import {
   computePeriodGapWarning,
   computeSelectionSummary,
   type ChaseCsvColumnIndex,
+  classifyOutOfPeriodLines,
 } from "./reconciliation";
 
 // Full, correctly-ordered Chase header, used as the base fixture for
@@ -329,5 +330,60 @@ describe("computeSelectionSummary", () => {
     );
     expect(result.selectedSumCents).toBe(8000);
     expect(result.balanced).toBe(true);
+  });
+});
+
+describe("classifyOutOfPeriodLines (2026-12-03)", () => {
+  const line = (id: string, over: Partial<{ postingDate: string; description: string; amountCents: number; checkOrSlipNumber: string | null }> = {}) => ({
+    id,
+    postingDate: "2026-09-21",
+    description: "REMOTE ONLINE DEPOSIT #          1",
+    amountCents: 12_000,
+    checkOrSlipNumber: "1",
+    ...over,
+  });
+  const copy = (id: string, matched: boolean, periodStart = "2026-09-01", over = {}) => ({
+    ...line(id, over),
+    sessionId: `s-${periodStart}`,
+    periodStart,
+    matched,
+  });
+
+  it("a matched in-period copy elsewhere is reconciled in that month", () => {
+    const r = classifyOutOfPeriodLines([line("a")], [copy("x", true)]);
+    expect(r.get("a")).toEqual({ kind: "reconciled", periodStart: "2026-09-01", sessionId: "s-2026-09-01" });
+  });
+
+  it("an unmatched copy elsewhere is unmatched_elsewhere", () => {
+    expect(classifyOutOfPeriodLines([line("a")], [copy("x", false)]).get("a")?.kind).toBe("unmatched_elsewhere");
+  });
+
+  it("no copy in any period is in_no_period (the late back-dated posting)", () => {
+    expect(classifyOutOfPeriodLines([line("a")], []).get("a")).toEqual({ kind: "in_no_period" });
+  });
+
+  it("ignores the occurrence index and description case/spacing at the ends", () => {
+    const r = classifyOutOfPeriodLines([line("a", { description: "  remote online deposit #          1 " })], [copy("x", true)]);
+    expect(r.get("a")?.kind).toBe("reconciled");
+  });
+
+  it("pairs identical rows one-to-one, matched copies first; the extra copy is in_no_period", () => {
+    const r = classifyOutOfPeriodLines(
+      [line("a"), line("b"), line("c")],
+      [copy("x", false), copy("y", true)],
+    );
+    expect([r.get("a")?.kind, r.get("b")?.kind, r.get("c")?.kind]).toEqual([
+      "reconciled",
+      "unmatched_elsewhere",
+      "in_no_period",
+    ]);
+  });
+
+  it("a different amount, date or check number is not a copy", () => {
+    const r = classifyOutOfPeriodLines(
+      [line("a"), line("b"), line("c")],
+      [copy("x", true, "2026-09-01", { amountCents: 12_001 }), copy("y", true, "2026-09-01", { postingDate: "2026-09-22" }), copy("z", true, "2026-09-01", { checkOrSlipNumber: null })],
+    );
+    expect([...r.values()].every((s) => s.kind === "in_no_period")).toBe(true);
   });
 });

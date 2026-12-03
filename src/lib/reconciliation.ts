@@ -477,3 +477,95 @@ export function computeSelectionSummary(
     balanced: deltaCents === 0,
   };
 }
+
+// ---------------------------------------------------------------------------
+// classifyOutOfPeriodLines (2026-12-03)
+// ---------------------------------------------------------------------------
+
+/**
+ * Where an out-of-period bank line belongs. A Chase export usually spans far
+ * more than one statement period, so every session stores many rows that are
+ * really copies of lines another session owns. They are excluded from this
+ * session's tie-out and must never be matched or turned into a transaction
+ * here (the match and create routes refuse them with 409 out_of_period): a
+ * Create on a copy would enter the same money twice.
+ *
+ * - `reconciled`:   a copy is in another session's period and is matched.
+ * - `unmatched_elsewhere`: a copy is in another session's period, not matched.
+ * - `in_no_period`: no session holds this line in its period. This is a real
+ *   gap (a late, back-dated posting the owning month's file did not contain),
+ *   to be recorded through the app.
+ */
+export type OutOfPeriodStatus =
+  | { kind: "reconciled"; periodStart: string; sessionId: string }
+  | { kind: "unmatched_elsewhere"; periodStart: string; sessionId: string }
+  | { kind: "in_no_period" };
+
+type ClassifyLine = {
+  id: string;
+  postingDate: string;
+  description: string;
+  amountCents: number;
+  checkOrSlipNumber: string | null;
+};
+
+/** An in-period line of ANOTHER session on the same bank account. */
+export type InPeriodCopy = ClassifyLine & {
+  sessionId: string;
+  periodStart: string;
+  matched: boolean;
+};
+
+/**
+ * Pairs each out-of-period line with an in-period copy elsewhere, compared on
+ * the dedupe key WITHOUT the occurrence index (that index depends on how many
+ * identical rows each file held, so it differs between exports). Identical
+ * rows are paired one-to-one: the first out-of-period copy takes a matched
+ * in-period copy first, then an unmatched one; extra copies are in_no_period.
+ */
+export function classifyOutOfPeriodLines(
+  outOfPeriod: ClassifyLine[],
+  inPeriodElsewhere: InPeriodCopy[],
+): Map<string, OutOfPeriodStatus> {
+  const pool = new Map<string, InPeriodCopy[]>();
+  for (const c of inPeriodElsewhere) {
+    const key = bankLineDedupeKey(c, 0);
+    const arr = pool.get(key) ?? [];
+    arr.push(c);
+    pool.set(key, arr);
+  }
+  for (const arr of pool.values()) {
+    // matched first, then by period, then id: deterministic pairing.
+    arr.sort(
+      (a, b) =>
+        Number(b.matched) - Number(a.matched) ||
+        a.periodStart.localeCompare(b.periodStart) ||
+        a.id.localeCompare(b.id),
+    );
+  }
+
+  const ordered = [...outOfPeriod].sort(
+    (a, b) => a.postingDate.localeCompare(b.postingDate) || a.id.localeCompare(b.id),
+  );
+  const result = new Map<string, OutOfPeriodStatus>();
+  for (const line of ordered) {
+    const copy = pool.get(bankLineDedupeKey(line, 0))?.shift();
+    if (!copy) {
+      result.set(line.id, { kind: "in_no_period" });
+    } else {
+      result.set(line.id, {
+        kind: copy.matched ? "reconciled" : "unmatched_elsewhere",
+        periodStart: copy.periodStart,
+        sessionId: copy.sessionId,
+      });
+    }
+  }
+  return result;
+}
+
+/** The one refusal for a match or create on an out-of-period bank line. */
+export const OUT_OF_PERIOD_REFUSAL = {
+  code: "out_of_period",
+  error:
+    "This bank row is outside this statement period. Match or record it in the reconciliation for its own month.",
+} as const;

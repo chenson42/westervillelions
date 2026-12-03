@@ -10,11 +10,44 @@ import type {
   MatchedTransactionRow,
 } from "@/lib/reconciliation-queries";
 import type { LedgerFund, LedgerCategory } from "@/lib/db/schema";
+import type { OutOfPeriodStatus } from "@/lib/reconciliation";
 import { formatCalendarDate } from "@/lib/format-date";
 import ReconciliationMatchPicker from "./reconciliation-match-picker";
 import ReconciliationCreateFromBankLineDialog from "./reconciliation-create-from-bank-line-dialog";
 import CorrectReimbursementDialog from "./correct-reimbursement-dialog";
 import type { CreateFromBankLineCandidate } from "@/lib/ledger-reimbursement-correction";
+
+/** "2026-09-01" → "September 2026" (statement months only; no time zone math). */
+function formatPeriodMonth(periodStart: string): string {
+  const [y, m] = periodStart.split("-").map(Number);
+  const names = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  return `${names[m - 1] ?? ""} ${y}`;
+}
+
+function OutOfPeriodBadge({ status }: { status: OutOfPeriodStatus | undefined }) {
+  if (status?.kind === "reconciled") {
+    return (
+      <span className="inline-flex items-center rounded-lg bg-gray-100 border border-gray-200 text-gray-700 text-xs font-semibold px-2 py-0.5">
+        Reconciled in {formatPeriodMonth(status.periodStart)}
+      </span>
+    );
+  }
+  if (status?.kind === "unmatched_elsewhere") {
+    return (
+      <span className="inline-flex items-center rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold px-2 py-0.5">
+        Unmatched in {formatPeriodMonth(status.periodStart)}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-semibold px-2 py-0.5">
+      Not in any reconciled month
+    </span>
+  );
+}
 
 function formatDollars(cents: number): string {
   const sign = cents < 0 ? "-" : "";
@@ -44,6 +77,9 @@ interface ReconciliationMatchingGridProps {
   /** The session's bank account: preselected when a candidate's missing account
    *  is added from "Use that entry instead" (B-108). */
   bankAccountId: string;
+  /** Out-of-period line id → where its copy lives (getOutOfPeriodStatuses).
+   *  Those rows are display-only here: no Match / Create (the routes 409). */
+  outOfPeriodStatuses: Record<string, OutOfPeriodStatus>;
 }
 
 /**
@@ -74,6 +110,7 @@ export default function ReconciliationMatchingGrid({
   isOpen,
   canRecord,
   bankAccountId,
+  outOfPeriodStatuses,
 }: ReconciliationMatchingGridProps) {
   const router = useRouter();
   const [matchPickerLine, setMatchPickerLine] = useState<BankLineWithMatch | null>(null);
@@ -150,7 +187,9 @@ export default function ReconciliationMatchingGrid({
     }
   }
 
-  function renderTable(lines: BankLineWithMatch[]) {
+  /** `outside`: the out-of-period section — status says where the copy lives,
+   *  and there is no Match / Create (the server refuses both, 409). */
+  function renderTable(lines: BankLineWithMatch[], outside = false) {
     const colSpan = canAct ? 6 : 5;
     return (
       <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
@@ -211,6 +250,8 @@ export default function ReconciliationMatchingGrid({
                             <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
                             Matched &middot; {line.matchedTransactionIds.length}
                           </button>
+                        ) : outside ? (
+                          <OutOfPeriodBadge status={outOfPeriodStatuses[line.id]} />
                         ) : (
                           <span className="inline-flex items-center rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold px-2 py-0.5">
                             Unmatched
@@ -219,7 +260,7 @@ export default function ReconciliationMatchingGrid({
                       </td>
                       {canAct && (
                         <td className="px-4 py-3 text-right whitespace-nowrap space-x-3">
-                          {!matched && (
+                          {!matched && !outside && (
                             <>
                               <button
                                 type="button"
@@ -324,10 +365,13 @@ export default function ReconciliationMatchingGrid({
           {showOutOfPeriod && (
             <div className="mt-3">
               <div className="mb-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
-                These rows fell outside this session&rsquo;s statement period. They&rsquo;re excluded
-                from this session&rsquo;s tie-out and close gate.
+                Your bank file included rows from other months. They aren&rsquo;t part of this
+                statement, don&rsquo;t count toward its tie-out, and can&rsquo;t be matched here.
+                Each row shows where it belongs. A row marked &ldquo;Not in any reconciled
+                month&rdquo; never appeared in its own month&rsquo;s bank file (often a late,
+                back-dated bank posting): check it against that month&rsquo;s bank statement.
               </div>
-              {renderTable(outOfPeriod)}
+              {renderTable(outOfPeriod, true)}
             </div>
           )}
         </div>

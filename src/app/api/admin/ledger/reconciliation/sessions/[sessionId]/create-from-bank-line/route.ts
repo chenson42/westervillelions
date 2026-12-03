@@ -57,7 +57,9 @@
  *   400 — validation failure (flow, fund/category mismatch, party required,
  *         non-boolean acknowledgeDuplicate, etc.)
  *   404 — session, bank line, fund, or category not found
- *   409 — session not open, bank line already matched, or possible_duplicate
+ *   409 — session not open, bank line already matched, possible_duplicate, or
+ *         `out_of_period` (the line is a copy another month's session owns;
+ *         creating from it would enter the same money twice — 2026-12-03)
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -84,6 +86,7 @@ import {
   getBankLineById,
   getMatchForBankLine,
 } from "@/lib/reconciliation-queries";
+import { OUT_OF_PERIOD_REFUSAL } from "@/lib/reconciliation";
 
 const VALID_FLOWS = ["income", "expense"] as const;
 const VALID_METHODS = ["check", "cash", "zeffy", "debit_card", "bill_pay", "other"] as const;
@@ -186,6 +189,9 @@ export async function POST(
     const bankLine = await getBankLineById(sessionId, bankLineId);
     if (!bankLine) {
       return NextResponse.json({ error: "Bank line not found" }, { status: 404 });
+    }
+    if (!bankLine.inStatementPeriod) {
+      return NextResponse.json(OUT_OF_PERIOD_REFUSAL, { status: 409 });
     }
     const existingMatch = await getMatchForBankLine(bankLineId);
     if (existingMatch) {

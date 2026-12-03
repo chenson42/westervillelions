@@ -95,6 +95,7 @@ const DEBIT_LINE = {
   postingDate: "2026-10-01",
   amountCents: -4500,
   checkOrSlipNumber: "8249",
+  inStatementPeriod: true,
 };
 const CREDIT_LINE = { ...DEBIT_LINE, amountCents: 4500 };
 
@@ -296,5 +297,15 @@ describe("POST double-booking guard (T35)", () => {
     queueCandidate();
     const res = await POST(postReq(BODY), ctx);
     expect((await res.json()).candidates[0].ownRequest).toBe(true);
+  });
+});
+
+describe("POST out-of-period line (2026-12-03)", () => {
+  it("409 out_of_period and nothing inserted, even with acknowledgeDuplicate", async () => {
+    vi.mocked(getBankLineById).mockResolvedValue({ ...DEBIT_LINE, inStatementPeriod: false } as never);
+    const res = await POST(postReq({ ...BODY, acknowledgeDuplicate: true }), ctx);
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("out_of_period");
+    expect(st.inserts).toHaveLength(0);
   });
 });

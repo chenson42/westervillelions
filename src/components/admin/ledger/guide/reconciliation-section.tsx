@@ -83,6 +83,40 @@ export default function ReconciliationSection() {
       </ol>
 
       <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">
+        Rows from other months
+      </h3>
+      <p className="mt-2 text-sm text-gray-700">
+        A bank export usually covers more than one month. Rows dated outside the statement period
+        are kept in a collapsed section at the bottom of the page. They are not part of this
+        statement, can&rsquo;t be matched or turned into a transaction here, and each one says where
+        it belongs: <span className="font-semibold">Reconciled in</span> a month (already done),{" "}
+        <span className="font-semibold">Unmatched in</span> a month (finish it there), or{" "}
+        <span className="font-semibold">Not in any reconciled month</span> (it never appeared in its
+        own month&rsquo;s file, often a late, back-dated bank posting; check it against that
+        month&rsquo;s bank statement).
+      </p>
+
+      <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">
+        Recorded in the books, not on this statement
+      </h3>
+      <p className="mt-2 text-sm text-gray-700">
+        The bank lines only show what the bank cleared. Below them, each session lists what the
+        books hold for this account, dated on or before the statement&rsquo;s last day, that no bank
+        row has cleared: <span className="font-semibold">deposits in transit</span> (income recorded
+        but not yet deposited) and <span className="font-semibold">outstanding payments</span>{" "}
+        (checks not yet cashed). It ends with the balance the books should show: closing balance
+        plus deposits in transit minus outstanding payments. A deposit normally appears on the next
+        statement; one marked <span className="font-semibold">From an earlier month</span> needs a
+        follow-up: it may never have been deposited, the check may be lost, or it may have been
+        recorded twice. This list does not stop a session from closing.
+      </p>
+      <p className="mt-2 text-sm text-gray-700">
+        Several deposits of the same amount (a run of $500 sponsor checks) all fit the same bank
+        lines, so the totals tie even when the wrong checks are matched. Match by the deposit date
+        and the check you deposited that day, and the list above stays true.
+      </p>
+
+      <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">
         Paying a reimbursement by check, and the duplicate warning
       </h3>
       <p className="mt-2 text-sm text-gray-700">

@@ -24,7 +24,9 @@
  *         different bank account; selected transactions don't sum to the
  *         bank line's amount (deltaCents included)
  *   404 — session, bank line, or one/more transactions not found
- *   409 — session not open; bank line already matched; a transaction is
+ *   409 — `out_of_period`: the bank line is outside this session's statement
+ *         period (a copy of a line another month's session owns; 2026-12-03);
+ *         session not open; bank line already matched; a transaction is
  *         already reconciled or already matched to a different bank line;
  *         or a race lost to a concurrent match on one of the selected ids;
  *         or, re-checked under a row lock inside the write transaction
@@ -48,6 +50,7 @@ import {
   getTransactionsByIds,
   getMatchesForTransactionIds,
 } from "@/lib/reconciliation-queries";
+import { OUT_OF_PERIOD_REFUSAL } from "@/lib/reconciliation";
 
 /**
  * Extracts a Postgres error code from a thrown value, unwrapping Drizzle's
@@ -136,6 +139,11 @@ export async function POST(
     const bankLine = await getBankLineById(sessionId, bankLineId);
     if (!bankLine) {
       return NextResponse.json({ error: "Bank line not found" }, { status: 404 });
+    }
+    // Step 4b: an out-of-period line is a copy another month's session owns;
+    // matching it here would reconcile book rows into the wrong month.
+    if (!bankLine.inStatementPeriod) {
+      return NextResponse.json(OUT_OF_PERIOD_REFUSAL, { status: 409 });
     }
 
     // Step 5: bank line has no existing match at all — a bank line is
