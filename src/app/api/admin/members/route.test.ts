@@ -17,6 +17,13 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { NextRequest } from "next/server";
 
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
+// after() needs a request scope; run the callback inline instead.
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: vi.fn((task: () => unknown) => {
+    void task();
+  }),
+}));
 vi.mock("@/lib/permissions-server", () => ({ hasFeature: vi.fn() }));
 vi.mock("@/lib/google-groups", () => ({
   syncClubMembersList: vi.fn(() => Promise.resolve({ ok: true })),

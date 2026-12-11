@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { members, users } from "@/lib/db/schema";
@@ -187,8 +187,13 @@ export async function PATCH(
     }
 
     // Fire-and-forget club list sync
-    syncClubMembersList({ triggeredByUserId: session.user.id, triggerSource: "member_updated" })
-      .catch((e) => console.error("[sync] club list:", e));
+    // after(): a bare promise can be cut off once the response is sent
+    // (docs/work-log/2026-12-10-membership-application-approval.md).
+    after(() =>
+      syncClubMembersList({ triggeredByUserId: session.user.id, triggerSource: "member_updated" })
+        .then(() => undefined)
+        .catch((e) => console.error("[sync] club list:", e))
+    );
 
     return NextResponse.json(updated);
   } catch (error) {
@@ -233,8 +238,13 @@ export async function DELETE(
     await db.delete(members).where(eq(members.id, id));
 
     // Fire-and-forget club list sync
-    syncClubMembersList({ triggeredByUserId: session.user.id, triggerSource: "member_removed" })
-      .catch((e) => console.error("[sync] club list:", e));
+    // after(): a bare promise can be cut off once the response is sent
+    // (docs/work-log/2026-12-10-membership-application-approval.md).
+    after(() =>
+      syncClubMembersList({ triggeredByUserId: session.user.id, triggerSource: "member_removed" })
+        .then(() => undefined)
+        .catch((e) => console.error("[sync] club list:", e))
+    );
 
     return NextResponse.json({ success: true });
   } catch (error) {

@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { members } from "@/lib/db/schema";
@@ -168,8 +168,13 @@ export async function POST(request: NextRequest) {
 
     // Fire-and-forget club list sync — fires for every create regardless of
     // status; a prospect must land on club@ immediately.
-    syncClubMembersList({ triggeredByUserId: session.user.id, triggerSource: "member_added" })
-      .catch((e) => console.error("[sync] club list:", e));
+    // after(): a bare promise can be cut off once the response is sent
+    // (docs/work-log/2026-12-10-membership-application-approval.md).
+    after(() =>
+      syncClubMembersList({ triggeredByUserId: session.user.id, triggerSource: "member_added" })
+        .then(() => undefined)
+        .catch((e) => console.error("[sync] club list:", e))
+    );
 
     return NextResponse.json({ ...newMember, userLinked }, { status: 201 });
   } catch (error) {
