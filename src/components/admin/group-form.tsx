@@ -136,6 +136,8 @@ export function GroupForm({
         const msg = json.error || "Sync failed";
         setSyncError(msg);
         toast.error(msg);
+      } else if (json.skipped) {
+        toast.info("Not synced: Google Groups is only updated from the live site.");
       } else {
         setSyncedAt(new Date().toLocaleString());
         const added = json.added?.length ?? 0;

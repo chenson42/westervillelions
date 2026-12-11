@@ -28,6 +28,32 @@ export function isEligibleForClubList(status: MembershipStatus): boolean {
   return (CLUB_LIST_ELIGIBLE_STATUSES as readonly string[]).includes(status);
 }
 
+// ---------------------------------------------------------------------------
+// Deny-by-default outside production
+//
+// .env.local carries a real GOOGLE_GROUPS_REFRESH_TOKEN, and every member
+// create/edit/remove triggers a sync. Before this guard, development and e2e
+// runs synced the REAL club@ Google Group to the development database: 46
+// times from 2026-09-28 to 2026-12-10, changing nothing only because the dev
+// members table mirrored production. Same incident class as outbound email
+// (CLAUDE.md "Outbound Email Is Deny-By-Default Outside Production"), so the
+// block lives in code, where a shell override cannot undo it.
+// docs/work-log/2026-12-10-google-group-sync-production-guard.md
+//
+// A skipped run makes no Google API call, still writes a sync-log row (marked
+// with SYNC_SKIPPED_NON_PRODUCTION) and returns success, so callers and tests
+// behave exactly as in production.
+// ---------------------------------------------------------------------------
+
+export const SYNC_SKIPPED_NON_PRODUCTION =
+  "Skipped: not a production server, so Google Groups was not contacted.";
+
+export function googleGroupWritesAllowed(
+  env: { NODE_ENV?: string } = process.env
+): boolean {
+  return env.NODE_ENV === "production";
+}
+
 export type SyncTriggerSource = "manual" | "member_added" | "member_removed" | "member_updated";
 
 interface SyncContext {
@@ -71,6 +97,8 @@ export interface SyncFailure {
 
 export interface SyncResult {
   success: boolean;
+  /** True when the run was refused outside production and nothing was sent to Google. */
+  skipped?: boolean;
   added?: string[];
   removed?: string[];
   failed?: SyncFailure[];
@@ -119,6 +147,19 @@ async function retryOnNotFound<T>(fn: () => Promise<T>, attempts = 4, delayMs = 
  */
 export async function syncClubMembersList(ctx: SyncContext = {}): Promise<SyncResult> {
   const triggerSource = ctx.triggerSource ?? "manual";
+  if (!googleGroupWritesAllowed()) {
+    await writeSyncLog({
+      groupEmail: CLUB_GROUP_EMAIL,
+      triggeredByUserId: ctx.triggeredByUserId,
+      triggerSource,
+      success: true,
+      added: [],
+      removed: [],
+      failed: [],
+      error: SYNC_SKIPPED_NON_PRODUCTION,
+    });
+    return { success: true, skipped: true, added: [], removed: [], failed: [] };
+  }
   try {
     const auth = getOAuthClient();
     const adminClient = google.admin({ version: "directory_v1", auth });
@@ -257,6 +298,23 @@ export async function syncGoogleGroup(groupId: string, ctx: SyncContext = {}): P
 
     const groupEmail = `${group.emailPrefix}@${DOMAIN}`;
     resolvedGroupEmail = groupEmail;
+
+    if (!googleGroupWritesAllowed()) {
+      // No Google call and no googleGroupSyncedAt stamp: nothing was synced.
+      await writeSyncLog({
+        groupEmail,
+        groupId,
+        triggeredByUserId: ctx.triggeredByUserId,
+        triggerSource,
+        success: true,
+        added: [],
+        removed: [],
+        failed: [],
+        error: SYNC_SKIPPED_NON_PRODUCTION,
+      });
+      return { success: true, skipped: true, added: [], removed: [], failed: [] };
+    }
+
     const auth = getOAuthClient();
     const adminClient = google.admin({ version: "directory_v1", auth });
 

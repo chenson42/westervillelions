@@ -5,6 +5,7 @@ import { hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
 import { desc, eq, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
+import { SYNC_SKIPPED_NON_PRODUCTION } from "@/lib/google-groups";
 
 const PAGE_SIZE = 25;
 
@@ -124,6 +125,7 @@ export default async function AdminSyncLogPage({
             const added = (r.added ?? []) as string[];
             const removed = (r.removed ?? []) as string[];
             const failed = (r.failed ?? []) as { email: string; op: string; error: string }[];
+            const skipped = r.success && r.error === SYNC_SKIPPED_NON_PRODUCTION;
             const noop = added.length === 0 && removed.length === 0 && failed.length === 0 && r.success;
             const triggerLabel = TRIGGER_LABELS[r.triggerSource] ?? r.triggerSource;
             return (
@@ -137,7 +139,11 @@ export default async function AdminSyncLogPage({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap mb-2">
                       <span className="font-mono text-sm font-semibold text-gray-900">{r.groupEmail}</span>
-                      {r.success ? (
+                      {skipped ? (
+                        <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                          Skipped (not production)
+                        </span>
+                      ) : r.success ? (
                         noop ? (
                           <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
                             No change
@@ -170,7 +176,11 @@ export default async function AdminSyncLogPage({
                       )}
                     </div>
 
-                    {r.error && (
+                    {skipped && (
+                      <p className="mb-3 text-sm text-gray-600">{SYNC_SKIPPED_NON_PRODUCTION}</p>
+                    )}
+
+                    {r.error && !skipped && (
                       <div className="mb-3 rounded-md bg-red-50 border border-red-200 p-3 text-sm text-red-800">
                         <p className="font-medium mb-1">Error</p>
                         <p className="font-mono text-xs whitespace-pre-wrap">{r.error}</p>

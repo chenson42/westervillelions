@@ -11,7 +11,9 @@ export default function SyncClubButton() {
     try {
       const res = await fetch("/api/admin/members/sync-club", { method: "POST" });
       const data = await res.json();
-      if (data.success) {
+      if (data.success && data.skipped) {
+        toast.info("Not synced: Google Groups is only updated from the live site.");
+      } else if (data.success) {
         const added = data.added?.length ?? 0;
         const removed = data.removed?.length ?? 0;
         const failed: { email: string; op: string; error: string }[] = data.failed ?? [];

@@ -217,7 +217,7 @@ Two rules follow from this:
 
 ### Google for Nonprofits
 - Google OAuth for member authentication
-- Google Group sync (members ↔ committees) via `src/lib/google-groups.ts`
+- Google Group sync (members ↔ committees) via `src/lib/google-groups.ts`. **Deny-by-default outside production** (`googleGroupWritesAllowed()`: `NODE_ENV === "production"` only): a non-production run makes no Google API call, logs a "Skipped (not production)" row in the Sync Log and returns `{ success: true, skipped: true }`. There is no opt-in. Sync behaviour is verified only on the live site.
 - Gmail API for email notifications (future)
 - Google Calendar sync (future)
 
@@ -271,7 +271,7 @@ import { db } from "@/lib/db";  // @/* maps to ./src/*
 - `SW_ALLOW_NON_PRODUCTION_FRAME_ORIGIN` - **Development only.** `1` allows exporting a REAL session's frames from a non-production origin; ignored in production. Practice sessions never need it.
 - `GOOGLE_GROUPS_CLIENT_ID` - OAuth client ID used by `src/lib/google-groups.ts` for Group sync
 - `GOOGLE_GROUPS_CLIENT_SECRET` - OAuth client secret for Group sync
-- `GOOGLE_GROUPS_REFRESH_TOKEN` - Refresh token used by Group sync (domain-wide delegation)
+- `GOOGLE_GROUPS_REFRESH_TOKEN` - Refresh token used by Group sync (domain-wide delegation). `.env.local` holds a real one, so the sync refuses to run outside production. Before 2026-12-10 dev and e2e runs synced the real club@ list 46 times.
 - `GOOGLE_ADMIN_EMAIL` - Workspace admin address used as the impersonation subject for Group sync
 - `E2E_ADMIN_EMAIL` / `E2E_ADMIN_PASSWORD` / `E2E_ADMIN_PASSWORD_HASH` - **e2e tests only.** `scripts/create-test-user.mjs` upserts a dedicated admin user in the target database using `E2E_ADMIN_EMAIL` + `E2E_ADMIN_PASSWORD_HASH` (a pre-computed bcrypt hash); `e2e/helpers/auth.ts` then signs in through the real credentials form using `E2E_ADMIN_EMAIL` + `E2E_ADMIN_PASSWORD` (the matching plaintext). All three must be set in `.env.local` before running `pnpm test:e2e`, or the suite throws immediately rather than running against an unknown account.
 
