@@ -102,26 +102,36 @@ test.describe("santas workshop page", () => {
     await expect(page.getByRole("link", { name: /^Sign up, \$15 per stuffy$/ })).toBeInViewport();
   });
 
-  test("no console error or CSP violation while the page loads", async ({ page }) => {
+  test("no console error or CSP violation while the page loads", async ({ page, baseURL }) => {
     const errors: string[] = [];
-    // Only our own messages: anything logged from inside the embedded zeffy.com
-    // frame is third-party. A CSP violation caused by the embed is still reported
-    // against this page's origin, so it is still caught here.
+    // Only our own messages: anything logged from another host is third-party.
+    // That is the embedded zeffy.com frame, and the frames Zeffy itself embeds
+    // (from 2026-12 Google reCAPTCHA logs "requestStorageAccess: Permission
+    // denied." from www.google.com). A CSP violation caused by the embed is
+    // still reported against this page's origin, and a message with no location
+    // is kept, so both are still caught here.
+    const hostOf = (url: string) => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return "";
+      }
+    };
+    const ownHost = hostOf(baseURL ?? "");
     page.on("console", (m) => {
       if (m.type() !== "error") return;
-      const host = (() => {
-        try {
-          return new URL(m.location().url).hostname;
-        } catch {
-          return "";
-        }
-      })();
-      if (host.endsWith("zeffy.com")) return;
+      const host = hostOf(m.location().url);
+      if (host && host !== ownHost) return;
       errors.push(m.text());
     });
     page.on("pageerror", (e) => errors.push(String(e)));
     await page.goto("/santas-workshop");
-    await page.waitForLoadState("networkidle");
+    // "load", not "networkidle": the page's load event already waits for the
+    // embedded form's frame, while the reCAPTCHA Zeffy embeds can keep the
+    // network busy past the test timeout (it did on 2026-12-11). The short pause
+    // lets hydration report anything it is going to report.
+    await page.waitForLoadState("load");
+    await page.waitForTimeout(2000);
     expect(errors).toEqual([]);
   });
 });

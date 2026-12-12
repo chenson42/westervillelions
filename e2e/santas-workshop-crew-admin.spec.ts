@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect as baseExpect } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import { db } from "../src/lib/db";
 import { swOrders, swSessions, swStuffies } from "../src/lib/db/schema";
@@ -11,6 +11,12 @@ import { adminPage, cleanupSession, createPracticeSession, manualAdd, setStatus,
  * registrant actions (dismiss a flag, refund Keep / Withdraw, withdraw with a reason,
  * go back a step on practice) and the awaiting-pickup CSV. Practice session; rows removed.
  */
+// Every state check here follows a POST and a router.refresh() that re-renders the
+// whole server page. Late in a full serial run the dev server is slow enough that
+// the default 5 s missed it: "Closed" on 2026-12-10, a registrant row on the
+// re-run, a different step each time, and neither failed in 3 isolated runs.
+const expect = baseExpect.configure({ timeout: 15_000 });
+
 const SLUG = uniqueSlug("e2e-adm");
 const STARTED = new Date(Date.now() - 1000);
 let sw: TestSession;
