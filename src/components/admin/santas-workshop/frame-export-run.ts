@@ -66,13 +66,13 @@ async function fetchPortrait(item: FrameItem): Promise<ImageBitmap> {
 }
 
 /** One frame with up to 3 tries; a missing or unreadable portrait is not retried. */
-async function produceOne(item: FrameItem, ctx: { qr: QrMatrix; art: FrameArt; practice: boolean; year: string }): Promise<Uint8Array> {
+async function produceOne(item: FrameItem, ctx: { qr: QrMatrix; art: FrameArt; practice: boolean; year: string; cropFor: (stuffyId: string) => number }): Promise<Uint8Array> {
   let last: FrameFailureReason = "fetch_failed";
   for (let attempt = 1; attempt <= FRAME_ATTEMPTS; attempt += 1) {
     try {
       const bitmap = await fetchPortrait(item);
       try {
-        return await composeFrameJpeg({ portrait: bitmap, name: item.name, frameNumber: item.frameNumber, year: ctx.year, practice: ctx.practice, qr: ctx.qr, layout: layoutFor(ctx.qr, ctx.practice), art: ctx.art });
+        return await composeFrameJpeg({ portrait: bitmap, name: item.name, frameNumber: item.frameNumber, year: ctx.year, practice: ctx.practice, qr: ctx.qr, layout: layoutFor(ctx.qr, ctx.practice), art: ctx.art, cropPosition: ctx.cropFor(item.stuffyId) });
       } finally {
         bitmap.close();
       }
@@ -99,6 +99,8 @@ export interface RunInput {
   /** True when `items` is a subset of the manifest: zips get a "-new" suffix so they never collide with a full export. */
   subset: boolean;
   signal: AbortSignal;
+  /** Crop position (0 to 1) for a stuffy's portrait; browser state only, never stored. */
+  cropFor?: (stuffyId: string) => number;
 }
 
 export async function runFrameExport(input: RunInput, handlers: RunHandlers): Promise<RunResult> {
@@ -106,7 +108,7 @@ export async function runFrameExport(input: RunInput, handlers: RunHandlers): Pr
   const qr = await buildQrMatrix(manifest.qrPayload);
   const art = await loadFrameArt();
   const { zipSync } = await import("fflate");
-  const ctx = { qr, art, practice: input.practice, year: input.year };
+  const ctx = { qr, art, practice: input.practice, year: input.year, cropFor: input.cropFor ?? (() => 0.5) };
 
   const outcomes: FrameOutcomeMap = { ...input.previous };
   const parts = input.retry === null ? planParts(input.items.length, manifest.partSize) : [{ start: 0, end: input.items.length }];

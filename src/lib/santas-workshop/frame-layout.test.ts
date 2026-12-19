@@ -1,7 +1,7 @@
 import { create } from "qrcode";
 import { describe, expect, it } from "vitest";
 import { FRAME_HEIGHT_PX, FRAME_WIDTH_PX } from "./admin-contract";
-import { frameNumberLabel, CAPTION, CAPTION_LINES, computeFrameLayout, computeDecor, computeSnowflakes, titleTextBox, captionTextBox, CANDY_BORDER_PX, PHOTO_RING_PX, coverCrop, fitText, frameArtSizeOk, layoutRects, QUIET_MODULES, SAFE_MARGIN, type Rect } from "./frame-layout";
+import { frameNumberLabel, CAPTION, CAPTION_LINES, computeFrameLayout, computeDecor, computeSnowflakes, titleTextBox, captionTextBox, CANDY_BORDER_PX, PHOTO_RING_PX, coverCrop, clampCropPosition, fitText, frameArtSizeOk, layoutRects, QUIET_MODULES, SAFE_MARGIN, type Rect } from "./frame-layout";
 
 const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 // QR sizes: version 1 (21) up to 43 (version 6), the densest that fits at 7 px per module. A real link is version 3 to 5.
@@ -121,6 +121,38 @@ describe("coverCrop", () => {
   });
   it("refuses a zero size", () => {
     expect(() => coverCrop(0, 10, 10, 10)).toThrow();
+  });
+  it("default position equals an explicit 0.5", () => {
+    expect(coverCrop(2400, 1350, 1050, 990)).toEqual(coverCrop(2400, 1350, 1050, 990, 0.5));
+    expect(coverCrop(900, 1200, 1050, 990)).toEqual(coverCrop(900, 1200, 1050, 990, 0.5));
+  });
+  it("slides a landscape source horizontally: 0 is the left edge, 1 the right", () => {
+    const l = coverCrop(2400, 1350, 1050, 990, 0);
+    const r = coverCrop(2400, 1350, 1050, 990, 1);
+    expect(l.x).toBe(0);
+    expect(r.x + r.w).toBeCloseTo(2400);
+    expect([l.y, l.h, r.y, r.h]).toEqual([0, 1350, 0, 1350]);
+    expect(l.w).toBeCloseTo(r.w);
+  });
+  it("slides a portrait source vertically: 0 is the top, 1 the bottom", () => {
+    const t = coverCrop(900, 1200, 1050, 990, 0);
+    const b = coverCrop(900, 1200, 1050, 990, 1);
+    expect(t.y).toBe(0);
+    expect(b.y + b.h).toBeCloseTo(1200);
+    expect([t.x, t.w, b.x, b.w]).toEqual([0, 900, 0, 900]);
+  });
+  it("clamps out-of-range positions and treats non-finite as the centre", () => {
+    expect(coverCrop(2400, 1350, 1050, 990, -3)).toEqual(coverCrop(2400, 1350, 1050, 990, 0));
+    expect(coverCrop(2400, 1350, 1050, 990, 7)).toEqual(coverCrop(2400, 1350, 1050, 990, 1));
+    for (const bad of [NaN, Infinity, -Infinity]) expect(coverCrop(2400, 1350, 1050, 990, bad)).toEqual(coverCrop(2400, 1350, 1050, 990));
+    expect(clampCropPosition(Number.NaN)).toBe(0.5);
+  });
+  it("ignores position when the source has no overflow", () => {
+    const a = coverCrop(1050, 990, 1050, 990, 0);
+    const b = coverCrop(1050, 990, 1050, 990, 1);
+    expect(a).toEqual(b);
+    expect(a.x).toBe(0);
+    expect(a.y).toBe(0);
   });
 });
 

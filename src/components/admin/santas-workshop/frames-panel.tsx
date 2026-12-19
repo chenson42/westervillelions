@@ -6,7 +6,9 @@ import { ADMIN_API, callAdmin, formatEasternInstant } from "@/lib/santas-worksho
 import { buildIndexCsv } from "@/lib/santas-workshop/csv-index";
 import { frameImageFileName } from "@/lib/santas-workshop/frame-names";
 import { runSummarySentence, countsSentence, indexRowsFor, retakenSentence, WITHHELD_TEXT, type FrameOutcomeMap } from "@/lib/santas-workshop/frame-export-ui";
+import { clampCropPosition } from "@/lib/santas-workshop/frame-layout";
 import { BTN_PRIMARY, BTN_SECONDARY, CARD, EMPTY } from "./styles";
+import { FrameCropPreview, cropSummary } from "./frame-crop-preview";
 import { runFrameExport, type ReadyPart, type RunProgress } from "./frame-export-run";
 
 type Phase = "idle" | "preparing" | "ready" | "exporting" | "finished";
@@ -30,6 +32,9 @@ export function FramesPanel({ sessionId, sessionKind, purged, year }: { sessionI
   const urlsRef = useRef<string[]>([]);
   const retryCount = useRef(0);
   const [runTarget, setRunTarget] = useState<FrameItem[]>([]);
+  // Crop settings live in this page only (DECISION-124: nothing about a frame is stored). Overrides are absolute and win over the batch value.
+  const [cropBatch, setCropBatch] = useState(0.5);
+  const [cropOverrides, setCropOverrides] = useState<Record<string, number>>({});
 
   useEffect(() => {
     const urls = urlsRef;
@@ -75,6 +80,10 @@ export function FramesPanel({ sessionId, sessionKind, purged, year }: { sessionI
     setRunTarget(items);
     setPhase("exporting");
     setError(null);
+    const batchAtStart = cropBatch;
+    const overridesAtStart = cropOverrides;
+    const adjustedInRun = items.filter((i) => i.stuffyId in overridesAtStart).length;
+    const cropNote = cropSummary(batchAtStart, adjustedInRun);
     const onPart = (p: ReadyPart) =>
       setParts((cur) => [
         ...cur,
@@ -85,12 +94,13 @@ export function FramesPanel({ sessionId, sessionKind, purged, year }: { sessionI
           note:
             `${p.produced} frame${p.produced === 1 ? "" : "s"}` +
             (p.failed > 0 ? `, ${p.failed} failed (listed below)` : "") +
+            `, ${cropNote}` +
             (p.markError ? `. The app could not record this part as exported: ${p.markError}` : ""),
         },
       ]);
     try {
       const result = await runFrameExport(
-        { sessionId, manifest, items, previous, practice: sessionKind === "practice", year, retry, subset: items.length < (manifest?.items.length ?? 0), signal: ctl.signal },
+        { sessionId, manifest, items, previous, practice: sessionKind === "practice", year, retry, subset: items.length < (manifest?.items.length ?? 0), signal: ctl.signal, cropFor: (id) => clampCropPosition(overridesAtStart[id] ?? batchAtStart) },
         { onProgress: setProgress, onPart },
       );
       setOutcomes(result.outcomes);
@@ -160,6 +170,22 @@ export function FramesPanel({ sessionId, sessionKind, purged, year }: { sessionI
                 ))}
               </ul>
             </div>
+          )}
+          {items.length > 0 && (
+            <FrameCropPreview
+              items={items}
+              batch={cropBatch}
+              overrides={cropOverrides}
+              onBatch={(v) => setCropBatch(clampCropPosition(v))}
+              onOverride={(id, v) => setCropOverrides((cur) => ({ ...cur, [id]: clampCropPosition(v) }))}
+              onResetOne={(id) =>
+                setCropOverrides((cur) => {
+                  const { [id]: _drop, ...rest } = cur;
+                  return rest;
+                })
+              }
+              onResetAll={() => setCropOverrides({})}
+            />
           )}
           {items.length === 0 ? (
             <div className={`${EMPTY} mt-4`}>No portraits have been taken yet, so there are no frames to make.</div>
@@ -232,6 +258,7 @@ export function FramesPanel({ sessionId, sessionKind, purged, year }: { sessionI
                 </div>
               )}
               <p className="mt-3 text-sm text-gray-600">The zips hold only pictures, so they are safe to upload to the photo counter. The index below lists every stuffy with the parent&rsquo;s name, drop-off window and photo consent, including the ones left out and why. It is for the club only: keep it off the photo counter.</p>
+              <p className="mt-3 text-sm text-gray-600">If you upload again, delete the earlier files at the photo counter first. After changing a crop, use &ldquo;Export frames&rdquo; (all): re-cropped frames still count as current, so &ldquo;Export only new and retaken&rdquo; skips them.</p>
               {csvUrl && (
                 <a href={csvUrl} download={`${manifest.filePrefix}-frames-index.csv`} className={`${BTN_SECONDARY} mt-3`}>
                   Download index (admin only)

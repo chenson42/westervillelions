@@ -70,6 +70,8 @@ export interface ComposeInput {
   qr: QrMatrix;
   layout: FrameLayout;
   art: FrameArt;
+  /** Crop position 0 to 1 (0.5 = centred); see coverCrop. */
+  cropPosition?: number;
 }
 
 export function layoutFor(qr: QrMatrix, practice: boolean): FrameLayout {
@@ -221,8 +223,8 @@ function drawFrame(ctx: CanvasRenderingContext2D, input: ComposeInput) {
     ctx.fillText(greet.text, tb.x + tb.w / 2, l.title.y + 116);
   }
 
-  // Portrait: cover-crop into the window, centred.
-  const crop = coverCrop(input.portrait.width, input.portrait.height, l.photo.w, l.photo.h);
+  // Portrait: cover-crop into the window at the chosen position (default centred).
+  const crop = coverCrop(input.portrait.width, input.portrait.height, l.photo.w, l.photo.h, input.cropPosition);
   ctx.save();
   ctx.beginPath();
   ctx.rect(l.photo.x, l.photo.y, l.photo.w, l.photo.h);

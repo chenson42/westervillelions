@@ -217,20 +217,28 @@ export function layoutRects(l: FrameLayout): Record<string, Rect> {
   return { title: l.title, photo: l.photo, name: l.name, qrPlate: l.qrPlate, caption: l.caption, number: l.number };
 }
 
+/** Clamps a crop position to [0, 1]; anything not a finite number becomes the centre. */
+export function clampCropPosition(position: number): number {
+  if (typeof position !== "number" || !Number.isFinite(position)) return 0.5;
+  return Math.min(1, Math.max(0, position));
+}
+
 /**
- * Cover-crop: the source rectangle to read so the whole destination is filled, centred, with no stretching.
- * Returns a rectangle in source pixels.
+ * Cover-crop: the source rectangle to read so the whole destination is filled, with no stretching.
+ * `position` (0 to 1, default 0.5 = centred) slides the window along whichever axis is trimmed:
+ * 0 = left or top, 1 = right or bottom. A source with no overflow ignores it. Returns source pixels.
  */
-export function coverCrop(srcW: number, srcH: number, dstW: number, dstH: number): Rect {
+export function coverCrop(srcW: number, srcH: number, dstW: number, dstH: number, position = 0.5): Rect {
   if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) throw new Error("Sizes must be positive");
+  const t = clampCropPosition(position);
   const srcRatio = srcW / srcH;
   const dstRatio = dstW / dstH;
   if (srcRatio > dstRatio) {
     const w = srcH * dstRatio;
-    return { x: (srcW - w) / 2, y: 0, w, h: srcH };
+    return { x: (srcW - w) * t, y: 0, w, h: srcH };
   }
   const h = srcW / dstRatio;
-  return { x: 0, y: (srcH - h) / 2, w: srcW, h };
+  return { x: 0, y: (srcH - h) * t, w: srcW, h };
 }
 
 export interface FittedText {
