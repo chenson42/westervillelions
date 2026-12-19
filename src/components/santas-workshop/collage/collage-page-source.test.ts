@@ -115,7 +115,7 @@ describe("collage page storyline", () => {
     expect(html.match(/data-testid="collage-scene"/g)?.length).toBe(2);
     expect(html).toContain('data-testid="collage-group"');
     // A null caption renders no paragraph for that scene.
-    expect(html.match(/<p class="text-gray-700">/g)?.length).toBe(1);
+    expect(html.match(/<p class="sw-scene-caption[^"]*">/g)?.length).toBe(1);
     // Ordinal alt text runs on through the sections, so it is unique.
     const alts = [...html.matchAll(/alt="(Group picture \d+)"/g)].map((m) => m[1]);
     expect(alts).toEqual(["Group picture 1", "Group picture 2", "Group picture 3", "Group picture 4"]);
@@ -180,5 +180,63 @@ describe("collage page art", () => {
       expect(artImgs.length).toBeGreaterThan(1);
       for (const img of artImgs) expect(img).toContain('alt=""');
     }
+  });
+});
+
+describe("collage festive look (2026-12-19)", () => {
+  const G = (c: string) => ({ id: `${c}${c}${c}${c}${c}${c}${c}${c}-1111-4111-8111-111111111111`, kind: "group" as const });
+  const P = (c: string) => ({ id: `${c}${c}${c}${c}${c}${c}${c}${c}-2222-4222-8222-222222222222`, kind: "portrait" as const });
+
+  it("every section is a chapter card; scenes carry an ordinal tag outside the heading", async () => {
+    view.current = {
+      state: "live",
+      practice: false,
+      arrivesOn: null,
+      scenes: [
+        { title: "First", caption: null, tiles: [G("a")] },
+        { title: "Second", caption: null, tiles: [G("b")] },
+      ],
+      tiles: [G("c"), P("d")],
+    };
+    const html = await render();
+    expect(html.match(/<section[^>]*class="sw-chapter"/g)?.length).toBe(4);
+    expect(html).toContain(">Scene 1<");
+    expect(html).toContain(">Scene 2<");
+    // The tag is never inside the h2, so the heading's accessible name is the scene title alone.
+    expect(html).toMatch(/<h2 id="scene-0-heading"[^>]*>First<\/h2>/);
+    // Holly is decorative and print-hidden.
+    for (const svg of html.match(/<svg[^>]*>/g) ?? []) {
+      expect(svg).toContain('aria-hidden="true"');
+      expect(svg).toContain("sw-noprint");
+    }
+  });
+
+  it("phones load thumbs only: a group picture's full variant sits behind a 768 px media query; portraits never load it", async () => {
+    view.current = { state: "live", practice: false, arrivesOn: null, scenes: [], tiles: [G("a"), P("b")] };
+    const html = await render();
+    expect(html).toContain(`<source media="(min-width: 768px)" srcSet="/api/santas-workshop/photos/${G("a").id}?v=full"/>`);
+    expect(html).toContain(`src="/api/santas-workshop/photos/${G("a").id}?v=thumb"`);
+    expect(html).toContain(`src="/api/santas-workshop/photos/${P("b").id}?v=thumb"`);
+    expect(html).not.toContain(`${P("b").id}?v=full`);
+    expect(html.match(/<source /g)?.length).toBe(1);
+    expect(html).toContain('class="sw-lights"');
+    expect(html).toContain('class="sw-polaroid"');
+  });
+
+  it("an odd number of group pictures gives the first the whole width; an even number gives none", async () => {
+    view.current = { state: "live", practice: false, arrivesOn: null, scenes: [{ title: "S", caption: null, tiles: [G("a"), G("b"), G("c")] }], tiles: [G("d"), G("e")] };
+    const html = await render();
+    expect(html.match(/sw-collage-tile sw-feature/g)?.length).toBe(1);
+    const scene = html.slice(html.indexOf('data-testid="collage-scene"'), html.indexOf('data-testid="collage-group"'));
+    expect(scene.indexOf("sw-feature")).toBeLessThan(scene.indexOf(G("a").id));
+  });
+
+  it("the print sheet strips the festive dressing back to plain pictures", () => {
+    const css = readFileSync(join(SRC, "app", "santas-workshop", "santas-workshop.css"), "utf8");
+    const print = css.slice(css.lastIndexOf("@media print"));
+    for (const sel of [".sw-candy-strip", ".sw-chapter", ".sw-lights", ".sw-polaroid", ".sw-lights::after"]) expect(print).toContain(sel);
+    // Motion only when the visitor has not asked for less.
+    const twinkle = css.indexOf("animation: sw-twinkle");
+    expect(css.lastIndexOf("@media (prefers-reduced-motion: no-preference)", twinkle)).toBeGreaterThan(css.indexOf("Collage festive look"));
   });
 });

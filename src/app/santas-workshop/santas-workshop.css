@@ -170,3 +170,218 @@
     min-height: 0 !important;
   }
 }
+
+/* ---- Collage festive look (2026-12-19): the printed frames' palette, in CSS ----
+   Green-and-gold chapter cards with a candy-stripe edge, a red string of lights around
+   every group picture, and polaroid portraits. Only the public collage uses these
+   classes; the family page and the storybook are unchanged. Every colour below is the
+   printed frame's (frame-compose.ts): the red is the frame's candy red, never a theme token. */
+.sw-collage-root {
+  --sw-candy-red: #b3122b;
+  --sw-candy-cream: #fbf5e6;
+  --sw-frame-pine: #0b4a2a;
+  --sw-frame-pine-dark: #06301b;
+  --sw-frame-gold: #f9b222;
+}
+
+/* A thin candy stripe, used under the header. */
+.sw-candy-strip {
+  height: 12px;
+  background: repeating-linear-gradient(135deg, var(--sw-candy-red) 0 12px, var(--sw-candy-cream) 12px 24px);
+}
+
+/* Chapter card: candy-stripe edge (rounded-2xl outside), pine inside with a gold line and a light snow. */
+.sw-chapter {
+  border-radius: 1rem;
+  padding: 10px;
+  background: repeating-linear-gradient(135deg, var(--sw-candy-red) 0 14px, var(--sw-candy-cream) 14px 28px);
+  box-shadow: 0 18px 40px -18px rgba(0, 26, 61, 0.55);
+}
+.sw-chapter-inner {
+  position: relative;
+  border-radius: calc(1rem - 6px);
+  color: var(--sw-candy-cream);
+  background:
+    radial-gradient(2px 2px at 24px 30px, rgba(255, 255, 255, 0.55), transparent),
+    radial-gradient(1.5px 1.5px at 90px 80px, rgba(255, 255, 255, 0.45), transparent),
+    radial-gradient(2.5px 2.5px at 150px 20px, rgba(255, 255, 255, 0.4), transparent),
+    radial-gradient(1.5px 1.5px at 200px 110px, rgba(255, 255, 255, 0.5), transparent),
+    radial-gradient(ellipse 80% 60% at 50% 0%, rgba(249, 178, 34, 0.12), transparent 70%),
+    var(--sw-frame-pine);
+  background-size: 230px 140px, 230px 140px, 230px 140px, 230px 140px, 100% 100%, auto;
+  box-shadow: inset 0 0 0 3px var(--sw-frame-gold), inset 0 0 0 6px var(--sw-frame-pine-dark);
+}
+
+/* Scene number tag: gold on pine. */
+.sw-scene-tag {
+  display: inline-block;
+  border-radius: 9999px;
+  background: var(--sw-frame-gold);
+  color: var(--sw-frame-pine-dark);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 0.2rem 0.75rem;
+}
+
+/* Masonry inside a chapter: one column on phones, two from 640 px; an odd count gives
+   the first picture the whole width, so a chapter never ends on a lone half tile. */
+.sw-masonry {
+  column-gap: 1.25rem;
+}
+.sw-masonry > li {
+  break-inside: avoid;
+  margin-bottom: 1.25rem;
+}
+@media (min-width: 640px) {
+  .sw-masonry {
+    column-count: 2;
+  }
+  .sw-masonry > li.sw-feature {
+    column-span: all;
+  }
+}
+
+/* The string of lights: a red ring with gold bulbs. `space` puts the first and last
+   bulb of every row and column exactly on the ring, whatever the picture's size. */
+.sw-lights {
+  position: relative;
+  display: block;
+  width: 100%;
+  border-radius: 0.75rem;
+  padding: 12px;
+  background-color: var(--sw-candy-red);
+  background-image: radial-gradient(circle, #fff6d5 0 2px, var(--sw-frame-gold) 2.5px 4px, rgba(249, 178, 34, 0.35) 5px, transparent 7.5px);
+  background-size: 24px 24px;
+  background-repeat: space;
+  box-shadow: inset 0 0 0 2px var(--sw-frame-gold), 0 10px 24px -12px rgba(0, 0, 0, 0.6);
+  transition: transform 200ms ease, box-shadow 200ms ease;
+}
+/* Never taller than most of the screen: a tall picture is matted in pine inside the ring.
+   The width is always 100% so an unloaded lazy picture keeps its reserved box (a width:auto
+   image has no size until it loads, and Chrome never loads a lazy image with no size). */
+.sw-lights img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 78vh;
+  object-fit: contain;
+  border-radius: 0.25rem;
+  background: var(--sw-frame-pine-dark);
+}
+.sw-lights .sw-photo-missing {
+  border-radius: 0.25rem;
+  background: var(--sw-frame-pine-dark);
+}
+.sw-lights:focus-visible {
+  outline: 3px solid var(--sw-frame-gold);
+  outline-offset: 3px;
+}
+
+/* Polaroid portraits: white card, a deeper bottom edge, a strip of gold tape, a slight tilt. */
+.sw-polaroid {
+  position: relative;
+  display: block;
+  width: 100%;
+  border-radius: 0.25rem;
+  background: #fff;
+  padding: 8px 8px 30px;
+  box-shadow: 0 12px 24px -14px rgba(0, 26, 61, 0.7), 0 2px 4px rgba(0, 0, 0, 0.12);
+  transition: transform 200ms ease, box-shadow 200ms ease;
+}
+.sw-polaroid::before {
+  content: "";
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  width: 56px;
+  height: 18px;
+  transform: translateX(-50%) rotate(-3deg);
+  background: rgba(249, 178, 34, 0.75);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+}
+.sw-polaroid img,
+.sw-polaroid .sw-photo-missing {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  background: #f3efe6;
+}
+.sw-polaroid:focus-visible {
+  outline: 3px solid var(--sw-frame-gold);
+  outline-offset: 3px;
+}
+.sw-polaroids > li:nth-child(4n + 1) .sw-polaroid { transform: rotate(-2deg); }
+.sw-polaroids > li:nth-child(4n + 2) .sw-polaroid { transform: rotate(1.5deg); }
+.sw-polaroids > li:nth-child(4n + 3) .sw-polaroid { transform: rotate(-1deg); }
+.sw-polaroids > li:nth-child(4n + 4) .sw-polaroid { transform: rotate(2deg); }
+
+.sw-photo-missing {
+  display: flex;
+  min-height: 10rem;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  text-align: center;
+  font-size: 0.875rem;
+  color: var(--sw-candy-cream);
+}
+.sw-polaroid .sw-photo-missing {
+  display: flex;
+  min-height: 0;
+  color: #6b7280;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sw-lights:hover {
+    transform: translateY(-3px);
+    box-shadow: inset 0 0 0 2px var(--sw-frame-gold), 0 16px 30px -12px rgba(0, 0, 0, 0.7);
+  }
+  .sw-polaroids > li .sw-polaroid:hover {
+    transform: rotate(0deg) scale(1.04);
+  }
+  /* The bulbs twinkle: a brighter copy of the bulb layer, masked to the ring, fades in and out. */
+  .sw-lights::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 12px;
+    pointer-events: none;
+    background-image: radial-gradient(circle, #ffffff 0 3px, rgba(255, 246, 213, 0.6) 4.5px, transparent 8px);
+    background-size: 24px 24px;
+    background-repeat: space;
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    animation: sw-twinkle 2.6s ease-in-out infinite alternate;
+  }
+  @keyframes sw-twinkle {
+    from { opacity: 0; }
+    to { opacity: 0.85; }
+  }
+}
+
+@media print {
+  .sw-candy-strip { display: none !important; }
+  .sw-chapter,
+  .sw-chapter-inner {
+    background: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    color: #000 !important;
+  }
+  .sw-chapter-inner h2,
+  .sw-chapter-inner p { color: #000 !important; }
+  .sw-lights,
+  .sw-polaroid {
+    background: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    transform: none !important;
+  }
+  .sw-lights::after,
+  .sw-polaroid::before { display: none !important; }
+}

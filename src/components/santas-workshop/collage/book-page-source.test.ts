@@ -116,3 +116,52 @@ describe("book page render", () => {
     await expect(render()).rejects.toThrow("NEXT_NOT_FOUND");
   });
 });
+
+describe("book festive print look (2026-12-19)", () => {
+  const raw = readFileSync(BOOK, "utf8");
+  const css = raw.slice(raw.indexOf("const BOOK_CSS = `"), raw.indexOf("`;", raw.indexOf("const BOOK_CSS = `")));
+
+  it("prints with Background graphics off: the dressing is borders and inline SVG, never a CSS background", () => {
+    // The only backgrounds are plain white paper (lost harmlessly when backgrounds are off).
+    for (const m of css.match(/background[^;]*;/g) ?? []) expect(m).toMatch(/#fff|white/);
+    expect(css).toMatch(/\.sw-book-sheet \{[^}]*border: \d+px dashed #b3122b/);
+    expect(css).toMatch(/\.sw-book-bulbs \{[^}]*dotted #f9b222/);
+    expect(css).not.toMatch(/background-image|linear-gradient|radial-gradient/);
+  });
+
+  it("the Letter sheet arithmetic leaves room: inner frame fits inside the outer frame", () => {
+    const mm = (re: RegExp) => Number(re.exec(css)?.[1]);
+    const sheet = mm(/\.sw-book-sheet \{ border-width: [\d.]+mm;[^}]*min-height: ([\d.]+)mm/);
+    const border = mm(/\.sw-book-sheet \{ border-width: ([\d.]+)mm/);
+    const pad = mm(/\.sw-book-sheet \{[^}]*padding: ([\d.]+)mm/);
+    const inner = mm(/\.sw-book-inner \{ border-width: [\d.]+mm;[^}]*min-height: ([\d.]+)mm/);
+    const pagePad = mm(/\.sw-book-page \{ break-before: page;[^}]*padding: ([\d.]+)mm/);
+    expect(sheet + 2 * pagePad).toBeLessThanOrEqual(279.4);
+    expect(inner).toBeLessThanOrEqual(sheet - 2 * border - 2 * pad);
+  });
+
+  it("one picture fills the page, two stack, three or more go two across with an odd first spanning", async () => {
+    view.current = {
+      ...base,
+      state: "live",
+      scenes: [
+        { title: "One", caption: null, tiles: [T("a")] },
+        { title: "Two", caption: null, tiles: [T("b"), T("c")] },
+        { title: "Three", caption: null, tiles: [T("d"), T("e"), T("f")] },
+      ],
+    };
+    const html = await render();
+    expect(html).toContain('class="sw-book-grid sw-book-n1"');
+    expect(html).toContain('class="sw-book-grid sw-book-n2"');
+    expect(html).toContain('class="sw-book-grid sw-book-many"');
+    expect(html.match(/sw-book-figure sw-book-feature/g)?.length).toBe(1);
+    expect(html).toContain(">Scene 3<");
+    // The holly prints: inline SVG, decorative, never print-hidden.
+    const svgs = html.match(/<svg[^>]*>/g) ?? [];
+    expect(svgs.length).toBeGreaterThan(0);
+    for (const svg of svgs) {
+      expect(svg).toContain('aria-hidden="true"');
+      expect(svg).not.toContain("sw-noprint");
+    }
+  });
+});

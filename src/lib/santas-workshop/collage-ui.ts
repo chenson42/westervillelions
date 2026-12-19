@@ -23,6 +23,8 @@ export const COLLAGE_COPY = {
   emptyLive: "No photos have been added yet. Please check back soon.",
   practice: "PRACTICE collage: sample photos only",
   tileMissing: "Photo not available right now",
+  intro: "Tap any picture to see it bigger.",
+  introScenes: "The whole day, scene by scene. Tap any picture to see it bigger.",
   close: "Close",
 } as const;
 
@@ -113,6 +115,11 @@ export function adminTileAlt(photo: Pick<AdminPhotoDto, "kind" | "stuffyName">, 
 }
 
 /** Alt text on the PUBLIC page: never a name. */
+/** The gold tag above a scene heading: an ordinal only, never the scene's own text. */
+export function sceneTag(index: number): string {
+  return `Scene ${index + 1}`;
+}
+
 export function publicTileAlt(kind: "group" | "portrait", index: number): string {
   return kind === "group" ? `Group picture ${index + 1}` : `Stuffy portrait ${index + 1}`;
 }
