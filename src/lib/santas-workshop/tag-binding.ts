@@ -16,6 +16,7 @@
  */
 
 import type { StuffyState } from "./state-machine";
+import { typedSerialToCode } from "./sticker-code";
 
 export const TAG_CODE_MAX = 200;
 
@@ -27,6 +28,8 @@ export type NormalizedTag = { ok: true; code: string } | { ok: false; error: str
 /**
  * Trim, 1 to 200 characters, no control characters. Stored EXACTLY as scanned: a
  * sticker that encodes a URL is stored verbatim and never navigated to or rendered as a link.
+ * One exception: a bare number (what a volunteer types off the sticker) becomes the club's
+ * sticker link, so it is the same code the QR holds (sticker-code.ts).
  */
 export function normalizeTagCode(input: unknown): NormalizedTag {
   if (typeof input !== "string") return { ok: false, error: "A sticker code is required" };
@@ -34,7 +37,7 @@ export function normalizeTagCode(input: unknown): NormalizedTag {
   if (code.length === 0) return { ok: false, error: "A sticker code is required" };
   if (code.length > TAG_CODE_MAX) return { ok: false, error: `A sticker code is at most ${TAG_CODE_MAX} characters` };
   if (CONTROL.test(code)) return { ok: false, error: "That sticker code has characters that cannot be used" };
-  return { ok: true, code };
+  return { ok: true, code: typedSerialToCode(code) ?? code };
 }
 
 /** The card shows only the tail of a sticker (identical-text stickers are told apart by it). */

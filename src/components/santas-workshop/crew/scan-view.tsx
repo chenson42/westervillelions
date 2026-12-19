@@ -55,7 +55,7 @@ export function ScanView({ ctx }: { ctx: CrewCtx }) {
 
   return (
     <div className="space-y-4 px-4 py-4">
-      <h2 className="text-2xl font-bold text-gray-900">Scan a sticker</h2>
+      <h2 className="text-2xl font-bold text-gray-900">Find a sticker</h2>
       {outcome.kind === "not_tagged" && (
         <div role="alert" className={`${CREW_CARD} space-y-3 p-4`}>
           <p className="text-lg font-semibold text-gray-900">{outcome.message}</p>
@@ -80,7 +80,7 @@ export function ScanView({ ctx }: { ctx: CrewCtx }) {
           {outcome.message}
         </p>
       )}
-      <Scanner busy={busy} hint="Point the camera at the sticker on the stuffy." onCode={(c) => void lookup(c)} />
+      <Scanner busy={busy} hint="Or point the camera at the sticker on the stuffy." onCode={(c) => void lookup(c)} />
     </div>
   );
 }

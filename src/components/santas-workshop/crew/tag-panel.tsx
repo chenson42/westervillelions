@@ -118,7 +118,7 @@ export function TagPanel({ ctx, row, pendingTag, onDone }: Props) {
         </div>
       ) : (
         <div className={`${CREW_CARD} p-4`}>
-          <Scanner hint={`Scan the sticker you are putting on ${name}.`} autoStart={false} onCode={choose} />
+          <Scanner hint={`Or scan the sticker you are putting on ${name}.`} autoStart={false} onCode={choose} />
         </div>
       )}
 

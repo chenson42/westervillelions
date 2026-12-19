@@ -1,11 +1,12 @@
 /**
- * Browser half of photo downscaling: decode (HEIC through the existing helper),
- * draw to a canvas at the planned size, encode JPEG down the quality ladder.
+ * Browser half of photo downscaling: decode (image-decode.ts: HEIC, and fallbacks for
+ * older phones), draw to a canvas at the planned size, encode JPEG down the quality ladder.
  * The planning is photo-downscale.ts (pure, tested); the limits are
  * photo-limits.ts (shared with the server's validator).
  */
 
 import type { PhotoKind } from "@/lib/santas-workshop/photo-limits";
+import { canvasToJpeg, decodeImageFile, type DecodedImage } from "./image-decode";
 import { nextEncodeStep, planFor, qualityFor, startEncode, targetDimensions } from "./photo-downscale";
 
 export interface DownscaledPhoto {
@@ -23,49 +24,22 @@ export class PhotoPrepareError extends Error {
   }
 }
 
-function isHeic(file: File): boolean {
-  return /image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
-}
-
-interface Decoded {
-  source: CanvasImageSource;
-  width: number;
-  height: number;
-  close(): void;
-}
-
-async function decode(file: File): Promise<Decoded> {
-  let blob: Blob = file;
-  if (isHeic(file)) {
-    const { decodeHeicFileToJpegBlob } = await import("@/lib/heic-decode");
-    blob = await decodeHeicFileToJpegBlob(file);
-  }
+async function decode(file: File): Promise<DecodedImage> {
   try {
-    const bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
-    return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+    return await decodeImageFile(file);
   } catch {
-    // Older browsers: an <img> decode also applies EXIF orientation in current engines.
-    const url = URL.createObjectURL(blob);
-    try {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
-    } catch {
-      URL.revokeObjectURL(url);
-      throw new PhotoPrepareError("unreadable");
-    }
+    throw new PhotoPrepareError("unreadable");
   }
 }
 
-function toBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new PhotoPrepareError("unreadable"))), "image/jpeg", quality);
-  });
+async function toBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  const b = await canvasToJpeg(canvas, quality);
+  if (!b) throw new PhotoPrepareError("unreadable");
+  return b;
 }
 
 async function encode(
-  decoded: Decoded,
+  decoded: DecodedImage,
   limit: { maxLongEdge: number; maxBytes: number },
 ): Promise<{ blob: Blob; width: number; height: number }> {
   let state = startEncode(limit.maxLongEdge);

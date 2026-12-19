@@ -22,6 +22,7 @@ import type {
 } from "./crew-contract";
 import { workerRefundBadge } from "./payment-mapper";
 import { isStuffyState } from "./state-machine";
+import { pickStoredSticker, stickerSerial } from "./sticker-code";
 import { last4, normalizeTagCode } from "./tag-binding";
 
 export const SEARCH_MIN_CHARS = 3;
@@ -192,23 +193,48 @@ export async function getCrewRow(sessionId: string, stuffyId: string): Promise<C
   return row ? mapRow(row) : null;
 }
 
+/** Sticker-shaped codes stored in this session (current and retired), the only candidates a serial can resolve to. */
+const STICKER_SHAPED = "/t/[0-9]+/?$";
+
+/**
+ * The code this session already stores for the same sticker (sticker-code.ts), so a typed
+ * number and the QR's link are one sticker. Session-scoped like every other lookup; any
+ * text that is not sticker-shaped is returned unchanged without a query.
+ */
+export async function resolveStickerCode(sessionId: string, code: string): Promise<string> {
+  if (stickerSerial(code) === null) return code;
+  const [current, retired] = await Promise.all([
+    db
+      .selectDistinct({ c: swStuffies.tagCode })
+      .from(swStuffies)
+      .where(and(eq(swStuffies.sessionId, sessionId), sql`${swStuffies.tagCode} ~* ${STICKER_SHAPED}`)),
+    db
+      .selectDistinct({ c: swStuffyEvents.prevTagCode })
+      .from(swStuffyEvents)
+      .where(and(eq(swStuffyEvents.sessionId, sessionId), sql`${swStuffyEvents.prevTagCode} ~* ${STICKER_SHAPED}`)),
+  ]);
+  const codes = (rows: { c: string | null }[]) => rows.map((r) => r.c).filter((c): c is string => c !== null);
+  return pickStoredSticker(code, codes(current), codes(retired));
+}
+
 /** POST scan: the code is in the body, never a URL. A code bound in another session answers like an unbound one. */
 export async function scanCode(sessionId: string, rawCode: unknown): Promise<ScanResult | { invalid: string }> {
   const norm = normalizeTagCode(rawCode);
   if (!norm.ok) return { invalid: norm.error };
+  const code = await resolveStickerCode(sessionId, norm.code);
 
   const [hit] = await db
     .select({ ...rowColumns, withdrawnAt: swStuffies.withdrawnAt })
     .from(swStuffies)
     .innerJoin(swOrders, eq(swStuffies.orderId, swOrders.id))
-    .where(and(eq(swStuffies.sessionId, sessionId), eq(swStuffies.tagCode, norm.code)))
+    .where(and(eq(swStuffies.sessionId, sessionId), eq(swStuffies.tagCode, code)))
     .limit(1);
   if (hit) return hit.withdrawnAt ? { result: "withdrawn" } : { result: "found", stuffy: mapRow(hit) };
 
   const [retired] = await db
     .select({ id: swStuffyEvents.id })
     .from(swStuffyEvents)
-    .where(and(eq(swStuffyEvents.sessionId, sessionId), eq(swStuffyEvents.prevTagCode, norm.code)))
+    .where(and(eq(swStuffyEvents.sessionId, sessionId), eq(swStuffyEvents.prevTagCode, code)))
     .limit(1);
   return retired ? { result: "retired" } : { result: "not_tagged" };
 }

@@ -8,6 +8,7 @@ import { isUuid } from "@/lib/utils";
 import { requireCrew } from "@/lib/santas-workshop/crew-auth";
 import { crewError, crewServerError, readCrewJson } from "@/lib/santas-workshop/crew-http";
 import { parseTagRequest } from "@/lib/santas-workshop/crew-input";
+import { resolveStickerCode } from "@/lib/santas-workshop/crew-queries";
 import { transitionResponse, writeContextFor } from "@/lib/santas-workshop/crew-respond";
 import { bindTag } from "@/lib/santas-workshop/stuffy-transitions";
 
@@ -24,7 +25,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     if (!input.ok) return crewError(400, "invalid_input", input.error);
     const result = await bindTag(writeContextFor(gate.credential, gate.session), {
       stuffyId: id,
-      code: input.value.tagCode,
+      // A typed number and the QR's link are one sticker: bind the code this session already knows for it.
+      code: await resolveStickerCode(gate.session.id, input.value.tagCode),
       expectedState: input.value.expectedState,
       expectedTagCode: input.value.expectedTagCode,
       expectedLast4: input.value.expectedLast4,

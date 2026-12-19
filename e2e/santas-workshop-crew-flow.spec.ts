@@ -46,7 +46,7 @@ async function openStuffy(page: Page, name: string) {
 }
 
 async function typeSticker(page: Page, code: string) {
-  await page.getByLabel("Or type the code printed on the sticker").fill(code);
+  await page.getByLabel("Sticker number").fill(code);
   await page.getByRole("button", { name: "Go", exact: true }).click();
 }
 

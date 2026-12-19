@@ -6,6 +6,7 @@
  * the measured decode rate on the real stickers (Phase 5, S3).
  */
 
+import { decodeImageFile } from "./image-decode";
 import { chooseDecoder, decodeSize, type DecoderChoice } from "./scan-loop";
 
 export type FrameSource = HTMLVideoElement | HTMLCanvasElement | ImageBitmap;
@@ -73,22 +74,26 @@ export async function createQrDecoder(): Promise<QrDecoder> {
   return { kind: "jsqr", decode: (source) => jsqrDecode(source, canvas) };
 }
 
-/** "Scan from a photo": decode a still the worker took of the sticker. Always jsqr; stills may be large, so it works at up to 1280 px wide. */
+/**
+ * "Scan from a photo": decode a still the worker took of the sticker. Always jsqr; stills may
+ * be large, so it works at up to 1280 px wide. Decoding goes through image-decode.ts, which
+ * works on phones without createImageBitmap (before Safari 15) and handles HEIC.
+ */
 export async function decodeStillFile(file: File): Promise<string | null> {
-  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const decoded = await decodeImageFile(file);
   try {
     const canvas = document.createElement("canvas");
-    const { width, height } = bitmap;
+    const { width, height } = decoded;
     const scale = Math.min(1, 1280 / Math.max(1, width));
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
     const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const { default: jsQR } = await import("jsqr");
     return jsQR(image.data, image.width, image.height, { inversionAttempts: "attemptBoth" })?.data ?? null;
   } finally {
-    bitmap.close();
+    decoded.close();
   }
 }

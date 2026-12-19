@@ -85,6 +85,12 @@ describe("normalizeTagCode", () => {
     expect(normalizeTagCode("a\u007fb").ok).toBe(false);
   });
 
+  it("turns a typed bare number into the club's sticker link (work-log 2026-12-19-crew-checkin-old-phone)", () => {
+    expect(normalizeTagCode(" 04-17 ")).toEqual({ ok: true, code: "https://westervillelions.org/t/0417" });
+    expect(normalizeTagCode("417")).toEqual({ ok: true, code: "https://westervillelions.org/t/0417" });
+    expect(last4((normalizeTagCode("417") as { code: string }).code)).toBe("0417");
+  });
+
   it("last4 is null for no sticker", () => {
     expect(last4(null)).toBeNull();
     expect(last4("AB")).toBe("AB");

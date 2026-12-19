@@ -1,12 +1,13 @@
 /**
  * IndexedDB storage for the photo outbox (browser only). One database per
- * session slug so two events on one phone never mix. Blobs are stored as
- * Blobs. If IndexedDB is unavailable (some private modes) `openOutboxStorage`
+ * session slug so two events on one phone never mix. Photo bytes are stored as
+ * ArrayBuffers (outbox-pack.ts: older WebKit cannot store a Blob). If IndexedDB is unavailable (some private modes) `openOutboxStorage`
  * returns a memory store flagged `durable: false`, and the UI says plainly that
  * the photos will be lost if the page is closed.
  */
 
 import { createMemoryStorage, type OutboxItem, type OutboxStorage } from "./outbox-core";
+import { packOutboxItem, unpackOutboxItem, type PackedOutboxItem } from "./outbox-pack";
 
 const STORE = "photos";
 
@@ -49,9 +50,13 @@ export async function openOutboxStorage(slug: string): Promise<OpenedStorage> {
         t.onabort = () => reject(t.error);
       });
     const storage: OutboxStorage = {
-      put: (item: OutboxItem) => write((s) => void s.put(item)),
+      async put(item: OutboxItem) {
+        const packed = await packOutboxItem(item);
+        await write((s) => void s.put(packed));
+      },
       async getAll() {
-        return (await request(db.transaction(STORE, "readonly").objectStore(STORE).getAll())) as OutboxItem[];
+        const stored = (await request(db.transaction(STORE, "readonly").objectStore(STORE).getAll())) as PackedOutboxItem[];
+        return stored.map(unpackOutboxItem);
       },
       remove: (photoId: string) => write((s) => void s.delete(photoId)),
     };

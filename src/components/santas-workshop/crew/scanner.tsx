@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { typedSerialToCode } from "@/lib/santas-workshop/sticker-code";
 import { createQrDecoder, decodeStillFile, type QrDecoder } from "./qr-decoder";
 import { DECODE_INTERVAL_MS, MAX_SCAN_TEXT, createScanAccumulator } from "./scan-loop";
 import { CREW_BTN, CREW_BTN_OUTLINE, CREW_INPUT, CREW_LABEL } from "./crew-styles";
@@ -19,8 +20,9 @@ interface Props {
 type CameraState = "off" | "starting" | "on" | "denied" | "unavailable";
 
 /**
- * Camera QR scanner with a "type the code" field that is ALWAYS visible and a
- * "scan from a photo" fallback. The camera stream is released when the screen
+ * QR scanner whose FIRST choice is typing the sticker number (above the camera, numeric
+ * keyboard; the server turns the number into the sticker's link), then the camera, then
+ * "scan from a photo". The camera stream is released when the screen
  * unmounts or the tab is hidden.
  */
 export function Scanner({ onCode, busy = false, autoStart = true, hint }: Props) {
@@ -105,7 +107,8 @@ export function Scanner({ onCode, busy = false, autoStart = true, hint }: Props)
     const t = typed.trim();
     if (!t || busy) return;
     setTyped("");
-    onCodeRef.current(t);
+    // A bare number becomes the sticker's link here too, so "ending 0418" reads the same on every screen.
+    onCodeRef.current(typedSerialToCode(t) ?? t);
   }
 
   async function fromPhoto(file: File | undefined) {
@@ -114,41 +117,28 @@ export function Scanner({ onCode, busy = false, autoStart = true, hint }: Props)
     try {
       const text = await decodeStillFile(file);
       if (text && text.length <= MAX_SCAN_TEXT) onCodeRef.current(text);
-      else setNote("No sticker found in that photo. Get closer and try again, or type the code.");
+      else setNote("No sticker found in that photo. Get closer and try again, or type the sticker number.");
     } catch {
-      setNote("That photo couldn't be read. Try again, or type the code.");
+      setNote("That photo couldn't be read. Try again, or type the sticker number.");
     }
   }
 
   return (
     <div className="space-y-4">
-      {hint && <p className="text-base text-gray-800">{hint}</p>}
-      <div className="relative overflow-hidden rounded-2xl bg-black">
-        <video ref={video} playsInline muted className={`aspect-[4/3] w-full object-cover ${camera === "on" ? "" : "opacity-0"}`} aria-label="Camera view for scanning a sticker" />
-        {camera !== "on" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-white">
-            {camera === "starting" && <p>Starting the camera&hellip;</p>}
-            {camera === "off" && (
-              <button type="button" onClick={() => void start()} className={`${CREW_BTN} max-w-xs`}>
-                Turn on camera
-              </button>
-            )}
-            {camera === "denied" && <p>The camera is blocked for this page. Allow it in the browser settings, or type the code below.</p>}
-            {camera === "unavailable" && <p>No camera is available here. Type the code below, or scan from a photo.</p>}
-          </div>
-        )}
-        {camera === "on" && <div aria-hidden="true" className="pointer-events-none absolute inset-8 rounded-2xl border-4 border-lions-gold/80" />}
-      </div>
-
       <form onSubmit={submitTyped} className="space-y-2">
         <label htmlFor={typedId} className={CREW_LABEL}>
-          Or type the code printed on the sticker
+          Sticker number
         </label>
+        <p id={`${typedId}-help`} className="text-sm text-gray-600">
+          Type the number printed on the sticker.
+        </p>
         <div className="flex gap-2">
           <input
             id={typedId}
             type="text"
-            inputMode="text"
+            inputMode="numeric"
+            enterKeyHint="go"
+            aria-describedby={`${typedId}-help`}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -163,9 +153,38 @@ export function Scanner({ onCode, busy = false, autoStart = true, hint }: Props)
           </button>
         </div>
       </form>
+      {hint && <p className="text-base text-gray-800">{hint}</p>}
+      <div className="relative overflow-hidden rounded-2xl bg-black">
+        <video ref={video} playsInline muted className={`aspect-[4/3] w-full object-cover ${camera === "on" ? "" : "opacity-0"}`} aria-label="Camera view for scanning a sticker" />
+        {camera !== "on" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-white">
+            {camera === "starting" && <p>Starting the camera&hellip;</p>}
+            {camera === "off" && (
+              <button type="button" onClick={() => void start()} className={`${CREW_BTN} max-w-xs`}>
+                Turn on camera
+              </button>
+            )}
+            {camera === "denied" && <p>The camera is blocked for this page. Allow it in the browser settings, or type the sticker number above.</p>}
+            {camera === "unavailable" && <p>The camera can’t be used on this phone. Type the sticker number above, or scan from a photo.</p>}
+          </div>
+        )}
+        {camera === "on" && <div aria-hidden="true" className="pointer-events-none absolute inset-8 rounded-2xl border-4 border-lions-gold/80" />}
+      </div>
 
       <div>
-        <input id={photoId} type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => void fromPhoto(e.target.files?.[0])} disabled={busy} />
+        <input
+          id={photoId}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="sr-only"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = ""; // the same photo picked again must fire a change
+            void fromPhoto(file);
+          }}
+          disabled={busy}
+        />
         <label htmlFor={photoId} className={`${CREW_BTN_OUTLINE} cursor-pointer`}>
           Scan from a photo
         </label>
