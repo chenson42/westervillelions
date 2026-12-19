@@ -28,6 +28,18 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ---
 
+## DECISION-131: A typed sticker number is the club sticker's link (narrows DECISION-121's opaque tag code)
+
+**Status:** Resolved
+**Date:** 2026-12-19
+**Design:** `docs/work-log/2026-12-19-crew-checkin-old-phone.md` (accelerated at the user's request; filed by the orchestrator, not tech-lead).
+
+**Context:** The 2026 stickers' QR codes encode `https://westervillelions.org/t/NNNN` and print NNNN. The crew app compared a typed code with the stored one byte for byte, so typing the printed number never found a scanned stuffy, and "Tag it now" bound the bare number as a second code for the same sticker.
+
+**Decision:** A bare typed number (spaces, dashes, dots and a leading `#` ignored) is stored as that link, padded to four digits. Any sticker-shaped input is resolved within the session to the stored code with the same serial: the current code first, then a retired one; if more than one matches, nothing is resolved. Every other sticker text stays opaque and is kept verbatim. `src/lib/santas-workshop/sticker-code.ts` is the one home of the format; if the club orders stickers in another format, change it there.
+
+---
+
 ## DECISION-130: A large payment notifies the board by email instead of waiting for approval; the approval and co-sign surfaces are removed and their data kept
 
 **Status:** Proposed (filed at Phase 3, 2026-11-21; promote to Resolved at Phase 6 after re-reading each factual sentence against QA's "Established" list). Supersedes DECISION-117 in full; DECISION-116 items 1, 3 and 4 (items 2 and 5 stay in force); DECISION-058's over-threshold approval gate and approve/reject pair rule; DECISION-126 item 3 and its over-threshold-waits clause. Extends DECISION-106. Relies on DECISION-082, 099 item 4, 102/103, 114.
