@@ -136,8 +136,6 @@ test("check in with a photo: saved on the phone first, the state advances when t
   await expect(page.getByText("Apple slices")).toHaveCount(0);
   await expect(page.getByText("Snack choice")).toHaveCount(0);
   await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
-  await expect(page.getByText("For: Bella")).toBeVisible();
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expectRowState(page, "Bella", "Checked in");
   const photos = await db.select().from(swPhotos).where(and(eq(swPhotos.stuffyId, ids.Bella), eq(swPhotos.kind, "check_in")));
   expect(photos).toHaveLength(1);
@@ -171,7 +169,6 @@ test("portrait, then a retake leaves exactly one current portrait", async ({ bro
   await openStuffy(page, "Bella");
   await expect(page.getByText(/Keep the sticker out of the shot/)).toBeVisible();
   await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expectRowState(page, "Bella", "Portrait done");
 
   // A stuffy with a portrait opens on the hand-over; a retake is one tap away.
@@ -192,7 +189,6 @@ test("portrait, then a retake leaves exactly one current portrait", async ({ bro
   await expect.poll(() => portraitImg.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expect(page.getByRole("alertdialog")).toContainText("Replace the portrait?");
   await page.getByRole("alertdialog").getByRole("button", { name: "Replace it" }).click();
   await expect(page.getByRole("button", { name: /^Bella/ }).first()).toBeVisible();
@@ -294,7 +290,6 @@ test("a group photo is filed against the session, not a stuffy", async ({ browse
   // The panel loads the storyline first; with none, capture opens up as it always did.
   await expect(page.locator('input[type="file"][capture]')).toBeEnabled();
   await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expect(page.getByText(/1 group photo saved on this phone/)).toBeVisible();
   await expect
     .poll(async () => (await db.select().from(swPhotos).where(and(eq(swPhotos.sessionId, sw.id), eq(swPhotos.kind, "group")))).length, { timeout: 25_000 })
@@ -314,7 +309,6 @@ test("a group photo is filed in the scene the volunteer picked", async ({ browse
     await expect(page.locator('input[type="file"][capture]')).toBeEnabled();
     await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
     await expect(page.getByText("For: The Sleigh Arrives")).toBeVisible();
-    await page.getByRole("button", { name: "Use photo" }).click();
     await expect(page.getByText(/group photo saved on this phone/)).toBeVisible();
     await expect
       .poll(async () => (await db.select().from(swPhotos).where(and(eq(swPhotos.sessionId, sw.id), eq(swPhotos.kind, "group"), eq(swPhotos.sceneId, scene.id)))).length, { timeout: 25_000 })
@@ -352,9 +346,8 @@ test("a photo taken with no connection waits on the phone and sends when the con
   const { context, page } = await crewContext(browser);
   await enterCode(page, SLUG, sw.code);
   await openStuffy(page, "Max");
-  await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
   await context.setOffline(true);
-  await page.getByRole("button", { name: "Use photo" }).click();
+  await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
   await expect(page.getByText(/1 photo waiting to send/)).toBeVisible();
   await expect(page.getByText(/exist only on this phone/)).toBeVisible();
   await context.setOffline(false);

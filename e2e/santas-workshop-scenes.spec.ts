@@ -278,7 +278,6 @@ test("phone (360 px): the picker, sticky choice, disabled capture until chosen, 
   await expect(saved).toBeEnabled();
   await take.setInputFiles(PNG_FILE);
   await expect(page.getByText("For: Santa arrives")).toBeVisible();
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expect(page.getByText(/1 group photo saved on this phone/)).toBeVisible();
   // The choice is sticky after a save.
   await expect(page.getByRole("radio", { name: /Santa arrives/ })).toHaveAttribute("aria-checked", "true");
@@ -288,7 +287,6 @@ test("phone (360 px): the picker, sticky choice, disabled capture until chosen, 
   await page.getByRole("radio", { name: /Cookies, cocoa and carols/ }).click();
   await saved.setInputFiles(PNG_FILE);
   await expect(page.getByText("For: Cookies, cocoa and carols")).toBeVisible();
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expect(page.getByText(/2 group photos saved on this phone/)).toBeVisible();
   await expect.poll(async () => (await db.select().from(swPhotos).where(and(eq(swPhotos.sessionId, sw.id), eq(swPhotos.sceneId, scenes["Cookies, cocoa and carols"])))).length, { timeout: 25_000 }).toBe(1);
 
@@ -297,7 +295,6 @@ test("phone (360 px): the picker, sticky choice, disabled capture until chosen, 
   await page.getByRole("radio", { name: /Other/ }).click();
   await take.setInputFiles(PNG_FILE);
   await expect(page.getByText("For: Other")).toHaveCount(0); // no pill for Other
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expect(page.getByText(/3 group photos saved on this phone/)).toBeVisible();
   await expect.poll(async () => (await db.select().from(swPhotos).where(and(eq(swPhotos.sessionId, sw.id), isNull(swPhotos.sceneId)))).length, { timeout: 25_000 }).toBe(noSceneBefore + 1);
   await page.screenshot({ path: process.env.QA_SHOTS ? `${process.env.QA_SHOTS}/phone-picker.png` : undefined });

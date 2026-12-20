@@ -122,7 +122,6 @@ test("a check-in photo uploads on a phone whose IndexedDB refuses Blobs and has 
   await typeNumber(page, "0417");
   await expect(page.getByRole("heading", { level: 2, name: "Pip" })).toBeVisible();
   await page.locator('input[type="file"][capture]').setInputFiles(PNG_FILE);
-  await page.getByRole("button", { name: "Use photo" }).click();
   await expectRowState(page, "Pip", "Checked in");
   const photos = await db.select().from(swPhotos).where(and(eq(swPhotos.stuffyId, ids.Pip), eq(swPhotos.kind, "check_in")));
   expect(photos).toHaveLength(1);

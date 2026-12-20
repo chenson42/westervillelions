@@ -57,6 +57,10 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // exceljs is loaded from node_modules at run time, not bundled. Its unzipper dependency
+  // (pinned >=0.12.5 for GHSA-2756-j7rr-9464) has an optional require of @aws-sdk/client-s3
+  // that the bundler cannot resolve; the S3 path is never used here.
+  serverExternalPackages: ["exceljs"],
   poweredByHeader: false,
   async headers() {
     return [

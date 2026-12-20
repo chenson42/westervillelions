@@ -72,14 +72,14 @@ describe("collage page render", () => {
     expect(text.replace("info@westervillelions.org", "")).not.toMatch(/Bella|Pip|@|\d{3}-\d{4}/);
   });
   it("pending shows the photo day; removed shows the removal sentence; neither lists a photo", async () => {
-    view.current = { state: "pending", practice: true, arrivesOn: "2026-12-19", scenes: [], tiles: [] };
+    view.current = { state: "pending", practice: true, arrivesOn: "2099-12-19", scenes: [], tiles: [] };
     let html = await render();
     expect(html).toContain("The photos arrive on Saturday, Dec 19");
     expect(html).toContain("PRACTICE");
     // A photo day that has passed is never printed as a date.
     view.current = { state: "pending", practice: false, arrivesOn: "2020-01-04", scenes: [], tiles: [] };
     expect(await render()).toContain("The photos are being prepared");
-    view.current = { state: "pending", practice: true, arrivesOn: "2026-12-19", scenes: [], tiles: [] };
+    view.current = { state: "pending", practice: true, arrivesOn: "2099-12-19", scenes: [], tiles: [] };
     expect(html).not.toContain("/api/santas-workshop/photos/");
     view.current = { state: "removed", practice: false, arrivesOn: null, scenes: [], tiles: [] };
     html = await render();
