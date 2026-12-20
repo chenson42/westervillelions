@@ -129,15 +129,18 @@ describe("book festive print look (2026-12-19)", () => {
     expect(css).not.toMatch(/background-image|linear-gradient|radial-gradient/);
   });
 
-  it("the Letter sheet arithmetic leaves room: inner frame fits inside the outer frame", () => {
+  it("the Letter sheet arithmetic leaves room for the printer's own margins (iPhone ignores @page margin: 0)", () => {
     const mm = (re: RegExp) => Number(re.exec(css)?.[1]);
-    const sheet = mm(/\.sw-book-sheet \{ border-width: [\d.]+mm;[^}]*min-height: ([\d.]+)mm/);
-    const border = mm(/\.sw-book-sheet \{ border-width: ([\d.]+)mm/);
-    const pad = mm(/\.sw-book-sheet \{[^}]*padding: ([\d.]+)mm/);
-    const inner = mm(/\.sw-book-inner \{ border-width: [\d.]+mm;[^}]*min-height: ([\d.]+)mm/);
-    const pagePad = mm(/\.sw-book-page \{ break-before: page;[^}]*padding: ([\d.]+)mm/);
-    expect(sheet + 2 * pagePad).toBeLessThanOrEqual(279.4);
-    expect(inner).toBeLessThanOrEqual(sheet - 2 * border - 2 * pad);
+    const sheet = mm(/\.sw-book-sheet \{ border-width: [\d.]+mm;[^}]*height: ([\d.]+)mm/);
+    const pageMargin = mm(/@page \{ size: Letter; margin: ([\d.]+)mm/);
+    const pagePad = mm(/\.sw-book-page \{ break-before: page;[^}]*padding: ([\d.]+)/);
+    expect(sheet).toBeGreaterThan(0);
+    // Fits inside the @page margin, and leaves at least 15 mm top and bottom for a phone's
+    // printer margins (a full-page sheet printed every page as two on an iPhone, 2026-12-19).
+    expect(sheet + 2 * pageMargin + 2 * pagePad).toBeLessThanOrEqual(279.4);
+    expect(sheet + 2 * pagePad).toBeLessThanOrEqual(279.4 - 30);
+    // Fixed height with overflow hidden: a page can never grow onto a second sheet.
+    expect(css).toMatch(/\.sw-book-sheet \{ border-width: [\d.]+mm;[^}]*overflow: hidden/);
   });
 
   it("one picture fills the page, two stack, three or more go two across with an odd first spanning", async () => {

@@ -110,3 +110,12 @@ SHIP IT: the user approved the collage redesign for production after the screens
 Storybook: pictures fill the page width, two or more are arranged by count, festive frame matching the collage and the printed frames, prints with background graphics off, one scene per Letter page; Save as PDF spacing fixed.
 
 **Residual (accepted):** a scene with more than six pictures continues on a second sheet whose frame is only as tall as its pictures (the frame repeats, the sheet is not filled). Real 2026 scenes have one picture each.
+
+## Follow-up fix (2026-12-19): every storybook page printed as two on an iPhone
+
+- **Reported:** printing the storybook from an iPhone (AirPrint, US Letter) gave 20 pages; page 2 was only the bottom border of the cover.
+- **Root cause:** each print page was sized to the full Letter sheet (6 mm padding + 266 mm sheet = 278 mm) on the assumption of `@page { margin: 0 }`. iPhone printing ignores that and adds the printer's own margins, so every page spilled its bottom edge onto a second sheet.
+- **Fix:** `@page` margin 10 mm, each page a fixed 240 mm sheet with `overflow: hidden` (fits inside any printer's margins), picture max-heights reduced to fit, and `bookPages()` splits a scene with more than four pictures onto continuation pages (same title, caption on the first only), since a fixed-height page can no longer grow.
+- **Tests:** new `src/lib/santas-workshop/book-model.test.ts` (chunking); the sheet-arithmetic test in `book-page-source.test.ts` now pins the fixed height, the @page margin and 30 mm of slack for a phone's margins.
+- **Verified:** Chromium print-to-PDF of the dev practice book: 7 sections, 7 pages, each 240 mm. Not verified on a real iPhone print (needs the deploy).
+- **Phases:** bug-fix variant, 2/3/5/6 skipped for speed at the user's request (shortcuts approved earlier today).

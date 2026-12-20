@@ -25,11 +25,12 @@ export const metadata: Metadata = {
  * a BORDER, an inline SVG or an <img>, never a background: the candy-stripe edge is a red dashed
  * border, the green-and-gold frame is solid and double borders, the string of lights round each
  * picture is a gold dotted border, the holly is inline SVG, the train an image.
- * Frames repeat on a continued page (box-decoration-break: clone) when a scene has more than four
- * pictures. Sizes in print are millimetres on a Letter sheet with no margin:
- * 279.4 mm tall: 6 mm page padding each side leaves a 266 mm sheet, whose 2.6 mm border and 1.2 mm
- * padding leave 258.4 mm, so the inner frame is held to 257 mm (any more and every page spills
- * onto a second sheet). Inside it about 225 mm is left for a heading and the pictures.
+ * A scene with more than four pictures continues on the next page (bookPages splits it).
+ * Sizes in print are millimetres on a Letter sheet (279.4 mm tall). iPhone printing
+ * ignores "@page { margin: 0 }" and adds the printer's own margins, so a sheet sized to the full
+ * page spilled its bottom edge onto a second sheet (every page printed as two). Each page is
+ * therefore a fixed 240 mm tall (overflow hidden): that fits inside a 10 mm @page margin and
+ * inside any printer's own margins, so one scene is always exactly one sheet.
  */
 const BOOK_CSS = `
 body > header, body > footer { display: none !important; }
@@ -52,15 +53,13 @@ body > header, body > footer { display: none !important; }
   .sw-book-many .sw-book-img { max-height: 45vh; }
 }
 @media print {
-  @page { size: Letter; margin: 0; }
+  @page { size: Letter; margin: 10mm; }
   html, body { background: #fff !important; }
   .sw-noprint { display: none !important; }
-  .sw-book-page { break-before: page; page-break-before: always; padding: 6mm; margin: 0 !important; box-shadow: none !important; border-radius: 0 !important; }
+  .sw-book-page { break-before: page; page-break-before: always; padding: 0; margin: 0 !important; box-shadow: none !important; border-radius: 0 !important; }
   .sw-book-cover { break-before: auto; page-break-before: auto; }
-  .sw-book-sheet { border-width: 2.6mm; border-radius: 4mm; padding: 1.2mm; min-height: 266mm; }
-  .sw-book-inner { border-width: 1.4mm; border-radius: 2.5mm; padding: 9mm 8mm 7mm; min-height: 257mm; }
-  .sw-book-cover .sw-book-sheet, .sw-book-end .sw-book-sheet { height: 266mm; }
-  .sw-book-cover .sw-book-inner, .sw-book-end .sw-book-inner { height: 257mm; }
+  .sw-book-sheet { border-width: 2.6mm; border-radius: 4mm; padding: 1.2mm; height: 240mm; overflow: hidden; box-decoration-break: slice; -webkit-box-decoration-break: slice; }
+  .sw-book-inner { border-width: 1.4mm; border-radius: 2.5mm; padding: 9mm 8mm 7mm; height: 100%; min-height: 0 !important; overflow: hidden; box-decoration-break: slice; -webkit-box-decoration-break: slice; }
   .sw-book-holly { top: 3mm; width: 22mm; height: 14mm; }
   .sw-book-holly-left { left: 4mm; }
   .sw-book-holly-right { right: 4mm; }
@@ -70,12 +69,12 @@ body > header, body > footer { display: none !important; }
   .sw-book-grid { gap: 6mm; margin-top: 6mm; flex: 1 0 auto; align-content: center; }
   .sw-book-lights { border-width: 0.7mm; padding: 0.8mm; border-radius: 2.5mm; }
   .sw-book-bulbs { border-width: 1.5mm; padding: 0.8mm; border-radius: 1.5mm; }
-  .sw-book-n1 .sw-book-img { max-height: 180mm; }
-  .sw-book-n2 .sw-book-img { max-height: 84mm; }
+  .sw-book-n1 .sw-book-img { max-height: 160mm; }
+  .sw-book-n2 .sw-book-img { max-height: 76mm; }
   .sw-book-many { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sw-book-many .sw-book-feature { grid-column: 1 / -1; }
-  .sw-book-many .sw-book-img { max-height: 78mm; }
-  .sw-book-many .sw-book-feature .sw-book-img { max-height: 88mm; }
+  .sw-book-many .sw-book-img { max-height: 66mm; }
+  .sw-book-many .sw-book-feature .sw-book-img { max-height: 76mm; }
 }
 `;
 

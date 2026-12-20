@@ -19,14 +19,22 @@ export function bookAvailable(view: Pick<CollageView, "state" | "scenes">): bool
   return view.state === "live" && view.scenes.length > 0;
 }
 
+/** Most pictures on one printed page; more continue on the next page. */
+export const BOOK_PHOTOS_PER_PAGE = 4;
+
 export function bookPages(scenes: CollageScene[]): BookPage[] {
   let start = 0;
   const pages: BookPage[] = [];
   for (const s of scenes) {
     const photoIds = s.tiles.filter((t) => t.kind === "group").map((t) => t.id);
     if (photoIds.length === 0) continue;
-    pages.push({ title: s.title, caption: s.caption, photoIds, startIndex: start });
-    start += photoIds.length;
+    // Each printed page is a fixed-height sheet, so a scene with more pictures than fit
+    // continues on the next page under the same title (the caption is shown once).
+    for (let i = 0; i < photoIds.length; i += BOOK_PHOTOS_PER_PAGE) {
+      const chunk = photoIds.slice(i, i + BOOK_PHOTOS_PER_PAGE);
+      pages.push({ title: s.title, caption: i === 0 ? s.caption : null, photoIds: chunk, startIndex: start });
+      start += chunk.length;
+    }
   }
   return pages;
 }

@@ -189,19 +189,19 @@ test("live: the collage offers the storybook, and /book is cover + one page per 
   await link.click();
   await page.waitForURL(`**/book`);
   const sections = page.locator("main > section");
-  // cover + 3 scenes + closing
-  await expect(sections).toHaveCount(5);
+  // cover + 3 scenes (the 8-picture scene continues on a second page, four to a page) + closing
+  await expect(sections).toHaveCount(6);
   const headings = await page.locator("main h1, main h2").allInnerTexts();
   console.log("book headings:", JSON.stringify(headings));
-  expect(headings.slice(1)).toEqual(["Santa arrives", "Cookies and cocoa", "Mrs. Claus waves"]);
+  expect(headings.slice(1)).toEqual(["Santa arrives", "Santa arrives", "Cookies and cocoa", "Mrs. Claus waves"]);
   for (const t of ["Hidden only", "No photos at all", "Other pictures", "Fuzzy Bear"]) await expect(page.locator("body")).not.toContainText(t);
   await expect(page.getByText("The sleigh lands on the lawn.")).toBeVisible();
 
   // Exactly the collage's scene pictures, same order, full variant; nothing else (no portrait, no unscened).
   const bookScenes = await page.locator('[data-testid="book-scene"]').evaluateAll((uls) => uls.map((ul) => Array.from(ul.querySelectorAll("img")).map((i) => i.getAttribute("src") ?? "")));
-  expect(bookScenes.map((s) => s.length)).toEqual([8, 2, 1]);
+  expect(bookScenes.map((s) => s.length)).toEqual([4, 4, 2, 1]);
   const bookIds = bookScenes.map((s) => s.map((x) => UUID_RE.exec(x)?.[1] ?? ""));
-  expect(bookIds).toEqual(collageScenes);
+  expect([[...bookIds[0], ...bookIds[1]], bookIds[2], bookIds[3]]).toEqual(collageScenes);
   for (const s of bookScenes.flat()) expect(s).toContain("v=full");
   const all = bookIds.flat();
   for (const forbidden of [ph.portrait, ph.other, ph.hiddenS4, ph.s2[2]]) expect(all).not.toContain(forbidden);
@@ -213,8 +213,8 @@ test("live: the collage offers the storybook, and /book is cover + one page per 
   expect(alts.join(" ")).not.toMatch(/fuzzy|bear|stuffy named/i);
 
   // Closing page text.
-  await expect(sections.nth(4)).toContainText("A copy you save stays on your device.");
-  await expect(sections.nth(4)).toContainText("take it down");
+  await expect(sections.nth(5)).toContainText("A copy you save stays on your device.");
+  await expect(sections.nth(5)).toContainText("take it down");
   // The token is not in any visible text (it is only in the link/back hrefs).
   expect(await page.locator("body").innerText()).not.toContain(token);
   await page.close();
@@ -246,7 +246,15 @@ test("hiding a live picture removes it from the book exactly as from the collage
   const pub = await browser.newPage();
   const bookIds = async () => {
     await pub.goto(`/santas-workshop/c/${token}/book`);
-    return pub.locator('[data-testid="book-scene"]').evaluateAll((uls) => uls.map((ul) => Array.from(ul.querySelectorAll("img")).map((i) => /photos\/([0-9a-f-]{36})/.exec(i.getAttribute("src") ?? "")?.[1] ?? "")));
+    // A scene with more than four pictures continues on the next page; merge continuation pages per scene.
+    const pages = await pub.locator("main > section.sw-book-scene").evaluateAll((secs) => secs.map((sec) => ({ title: sec.querySelector("h2")?.textContent ?? "", ids: Array.from(sec.querySelectorAll('[data-testid="book-scene"] img')).map((i) => /photos\/([0-9a-f-]{36})/.exec(i.getAttribute("src") ?? "")?.[1] ?? "") })));
+    const merged: { title: string; ids: string[] }[] = [];
+    for (const pg of pages) {
+      const last = merged[merged.length - 1];
+      if (last && last.title === pg.title) last.ids.push(...pg.ids);
+      else merged.push({ title: pg.title, ids: [...pg.ids] });
+    }
+    return merged.map((m) => m.ids);
   };
   const collageIds = async () => {
     await pub.goto(`/santas-workshop/c/${token}`);
@@ -265,7 +273,8 @@ test("hiding a live picture removes it from the book exactly as from the collage
   // Hiding the only visible picture of a scene removes its page.
   expect((await admin.request.post(`/api/admin/santas-workshop/photos/${ph.s3}/hide`, { data: { hidden: true } })).status()).toBe(200);
   await pub.goto(`/santas-workshop/c/${token}/book`);
-  await expect(pub.locator("main > section")).toHaveCount(4);
+  // cover + scene 1 (8 pictures, two pages) + scene 2 + closing
+  await expect(pub.locator("main > section")).toHaveCount(5);
   await expect(pub.getByRole("heading", { name: "Mrs. Claus waves" })).toHaveCount(0);
   expect((await admin.request.post(`/api/admin/santas-workshop/photos/${ph.s3}/hide`, { data: { hidden: false } })).status()).toBe(200);
 
@@ -315,9 +324,9 @@ test("print: Letter PDF is cover + one page per scene + a closing page, and the 
   const pdf = await page.pdf({ format: "Letter", printBackground: true, preferCSSPageSize: true, path: pdfPath });
   const pages = (pdf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length;
   console.log("PDF bytes:", pdf.length, "pages:", pages);
-  // cover (1) + scene 1 (8 pictures: 2 pages expected) + scene 2 (1) + scene 3 (1) + closing (1)
-  expect(pages).toBeGreaterThanOrEqual(5);
-  expect(pages).toBeLessThanOrEqual(6);
+  // cover (1) + scene 1 (8 pictures: exactly 2 pages, four each) + scene 2 (1) + scene 3 (1) + closing (1).
+  // Every section is one fixed-height sheet, so the count is exact (each page used to print as two on an iPhone).
+  expect(pages).toBe(6);
   // No print control leaks into the printed page.
   await expect(page.locator(".sw-noprint").first()).toBeHidden();
   await page.close();
