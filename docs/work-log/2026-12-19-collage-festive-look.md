@@ -119,3 +119,10 @@ Storybook: pictures fill the page width, two or more are arranged by count, fest
 - **Tests:** new `src/lib/santas-workshop/book-model.test.ts` (chunking); the sheet-arithmetic test in `book-page-source.test.ts` now pins the fixed height, the @page margin and 30 mm of slack for a phone's margins.
 - **Verified:** Chromium print-to-PDF of the dev practice book: 7 sections, 7 pages, each 240 mm. Not verified on a real iPhone print (needs the deploy).
 - **Phases:** bug-fix variant, 2/3/5/6 skipped for speed at the user's request (shortcuts approved earlier today).
+
+## Follow-up fix 2 (2026-12-19, v1.106.2): still one sheet over on an iPhone
+
+- **Reported:** after v1.106.1 the iPhone print preview still showed each scene page's bottom border on its own sheet (10 pages for 5 sections).
+- **Root cause:** an iPhone adds the printer's margins and adds the @page margin on top of them, so 10 mm + 240 mm + 10 mm (260 mm) still exceeded the usable height.
+- **Fix:** `@page { margin: 0 }`, 8 mm top padding and a fixed 225 mm sheet (233 mm total), picture max-heights reduced (145 / 66 / 60 / 68 mm). The source test pins page top + sheet <= 235 mm and a zero @page margin.
+- **Verified:** Chromium PDF of the dev practice book is 7 pages for 7 sections, both normally and with 22 mm top/bottom and 6 mm side margins forced (standing in for a phone and printer); storybook e2e 12/12; unit tests, typecheck, lint and build pass. Not yet confirmed on the real iPhone.
