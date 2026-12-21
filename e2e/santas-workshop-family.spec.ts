@@ -3,7 +3,8 @@ import { eq } from "drizzle-orm";
 import jsQR from "jsqr";
 import { db } from "../src/lib/db";
 import { swOrders, swPhotos, swSessions, swStuffies } from "../src/lib/db/schema";
-import { adminPage, cleanupSession, createPracticeSession, manualAdd, seedPhoto, setStatus, uniqueSlug, type TestSession } from "./helpers/santas-workshop-crew";
+import { formatLongDate } from "../src/lib/santas-workshop/format";
+import { adminPage, cleanupSession, createPracticeSession, futureIsoDate, manualAdd, seedPhoto, setStatus, uniqueSlug, type TestSession } from "./helpers/santas-workshop-crew";
 
 /**
  * Santa's Workshop Slice 5 (e2e): the family page and retention. A practice session
@@ -84,6 +85,10 @@ test("pickup: the family QR on the worker's phone decodes to the family page and
 });
 
 test("before publish: the portrait is already theirs (door 200), the photo day replaces the collage link, nothing indexable", async ({ page }) => {
+  // The photo day must be in the future for "arrive on" to show (B-227: a literal date expired).
+  const photoDay = futureIsoDate();
+  const [{ photoDate: originalPhotoDay }] = await db.select({ photoDate: swSessions.photoDate }).from(swSessions).where(eq(swSessions.id, sw.id));
+  await db.update(swSessions).set({ photoDate: photoDay }).where(eq(swSessions.id, sw.id));
   const res = await page.goto(`/santas-workshop/f/${familyToken}`);
   expect(res?.status()).toBe(200);
   const img = page.getByTestId("family-portrait");
@@ -91,13 +96,14 @@ test("before publish: the portrait is already theirs (door 200), the photo day r
   await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
   const door = await page.request.get(`/api/santas-workshop/family/${familyToken}/portrait?v=full`);
   expect(door.status()).toBe(200);
-  await expect(page.getByRole("heading", { name: "The photos arrive on Saturday, Dec 19" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: `The photos arrive on ${formatLongDate(photoDay)}` })).toBeVisible();
   await expect(page.getByRole("link", { name: "See the whole day's photos" })).toHaveCount(0);
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
   await expect(page.getByText("We photograph stuffies only, never children.")).toBeVisible();
   await expect(page.getByRole("link", { name: "info@westervillelions.org" })).toBeVisible();
   const html = await page.content();
   for (const secret of ["Famtest", "Zelda", "example.invalid", "555-0100"]) expect(html).not.toContain(secret);
+  await db.update(swSessions).set({ photoDate: originalPhotoDay }).where(eq(swSessions.id, sw.id));
 });
 
 test("after publish: both the portrait and the collage link; print renders", async ({ browser, page }) => {

@@ -27,6 +27,14 @@ export interface TestSession {
   formatted: string;
 }
 
+/**
+ * A date-only ISO string `days` after today (UTC), for fixtures that must stay in the
+ * future. A literal date in a spec becomes a time bomb once it passes (B-227).
+ */
+export function futureIsoDate(days = 30): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+}
+
 export function uniqueSlug(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}`;
 }

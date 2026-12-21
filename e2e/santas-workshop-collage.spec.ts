@@ -2,11 +2,13 @@ import { test, expect } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import { db } from "../src/lib/db";
 import { swPhotos, swSessions } from "../src/lib/db/schema";
+import { formatLongDate } from "../src/lib/santas-workshop/format";
 import {
   adminPage,
   cleanupSession,
   collageToken,
   createPracticeSession,
+  futureIsoDate,
   seedPhoto,
   seedStuffy,
   uploadGroupPhoto,
@@ -61,8 +63,11 @@ test("seed: three group photos (one through the real upload route), a consented 
 });
 
 test("pending: the printed link says when the photos arrive and lists nothing", async ({ page }) => {
+  // The photo day must be in the future for "arrive on" to show (B-227: a literal date expired).
+  const photoDay = futureIsoDate();
+  await db.update(swSessions).set({ photoDate: photoDay }).where(eq(swSessions.id, sw.id));
   await page.goto(`/santas-workshop/c/${token}`);
-  await expect(page.getByRole("heading", { name: "The photos arrive on Saturday, Dec 19" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: `The photos arrive on ${formatLongDate(photoDay)}` })).toBeVisible();
   await expect(page.locator('img[src*="/api/santas-workshop/photos/"]')).toHaveCount(0);
   const door = await page.request.get(`/api/santas-workshop/photos/${groupA}?v=thumb`);
   expect(door.status()).toBe(404);
@@ -72,8 +77,8 @@ test("pending after the photo day has passed says the photos are being prepared"
   await db.update(swSessions).set({ photoDate: "2020-01-04" }).where(eq(swSessions.id, sw.id));
   await page.goto(`/santas-workshop/c/${token}`);
   await expect(page.getByRole("heading", { name: "The photos are being prepared" })).toBeVisible();
-  await expect(page.getByText("Dec 19")).toHaveCount(0);
-  await db.update(swSessions).set({ photoDate: "2026-12-19" }).where(eq(swSessions.id, sw.id));
+  await expect(page.getByText("The photos arrive on")).toHaveCount(0);
+  await db.update(swSessions).set({ photoDate: futureIsoDate() }).where(eq(swSessions.id, sw.id));
 });
 
 test("an unknown token is a plain 404", async ({ page }) => {

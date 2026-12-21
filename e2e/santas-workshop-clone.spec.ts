@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { eq, inArray, like } from "drizzle-orm";
 import { db } from "../src/lib/db";
 import { swOrders, swPhotos, swScenes, swSessionLog, swSessions, swStuffies } from "../src/lib/db/schema";
-import { defaultSessionDraft } from "../src/lib/santas-workshop/session-input";
+import { defaultCrewClosesOn, defaultRetention, defaultSessionDraft } from "../src/lib/santas-workshop/session-input";
 import { signInAsAdmin } from "./helpers/auth";
+import { futureIsoDate } from "./helpers/santas-workshop-crew";
 
 /**
  * Santa's Workshop "Clone session" (2026-11-04-session-clone, Phase 3 live checks 5-1 to 5-5).
@@ -19,6 +20,9 @@ import { signInAsAdmin } from "./helpers/auth";
  */
 
 const STAMP = Date.now();
+// Every date relative to today and internally consistent (B-227: the literal 2026 dates expired).
+const SOURCE_DATES = { dropoffDate: futureIsoDate(30), photoDate: futureIsoDate(31), pickupDate: futureIsoDate(32) };
+const SOURCE_RUN_DATES = { crewClosesOn: futureIsoDate(40), purgePersonalOn: futureIsoDate(70), purgePublicOn: futureIsoDate(110) };
 const PREFIX = `e2e-clone-${STAMP}`;
 const MB = 1024 * 1024;
 const map = JSON.parse(
@@ -58,13 +62,13 @@ test("setup: a practice source with every run-specific field populated, a worker
   await db
     .update(swSessions)
     .set({
+      // Future dates relative to today, so the clone form shows no "already passed" warning (B-227).
+      ...SOURCE_DATES,
       storageQuotaBytes: 250 * MB,
       frameFilePrefix: "oldprefix",
       framePartSize: 50,
       questionMap: map,
-      crewClosesOn: "2027-01-05",
-      purgePersonalOn: "2027-03-01",
-      purgePublicOn: "2027-04-15",
+      ...SOURCE_RUN_DATES,
       zeffyCampaignId: `${PREFIX}-campaign`,
       zeffyCampaignTitle: "E2E source form",
       zeffyTicketRateIds: ["rate-x"],
@@ -87,8 +91,9 @@ test("setup: a practice source with every run-specific field populated, a worker
   expect(after.crewCodeEnc).toBeTruthy();
   expect(after.crewCodeVersion).toBeGreaterThan(1);
   expect(after.crewPaused).toBe(true);
-  expect(after.crewClosesOn).toBe("2027-01-05");
-  expect(src.dropoffDate).toBe(after.dropoffDate);
+  expect(after.crewClosesOn).toBe(SOURCE_RUN_DATES.crewClosesOn);
+  expect(after.dropoffDate).toBe(SOURCE_DATES.dropoffDate);
+  expect(src.id).toBe(after.id);
 });
 
 test("the session page offers Clone session and the form opens pre-filled on Practice with a read-only storage line", async ({ page }) => {
@@ -118,7 +123,7 @@ test("the session page offers Clone session and the form opens pre-filled on Pra
   // The quota is a line of text, not an input: nothing to type into.
   await expect(page.locator("input[name*='quota' i], input[id*='quota' i]")).toHaveCount(0);
 
-  // Dates are in the future today (2026-11-04): no warning.
+  // The setup moved the source dates into the future: no warning.
   await expect(page.getByText("This date has already passed.")).toHaveCount(0);
   await page.screenshot({ path: process.env.QA_SHOT_DIR ? join(process.env.QA_SHOT_DIR, "clone-form.png") : undefined, fullPage: true });
 });
@@ -146,7 +151,7 @@ test("a source whose dates are in the past shows a warning on each stale date an
 test("practice to real with a moved pickup day: fresh credentials, defaults for the schedule, the real quota, no prefix, the map copied (checks 5-1)", async ({ page }) => {
   await signInAsAdmin(page);
   await page.goto(`/admin/santas-workshop/new?cloneFrom=${ids.src}`);
-  const newPickup = "2026-12-22";
+  const newPickup = futureIsoDate(34); // after the source photo day
   await fillClone(page, { name: "E2E clone to real", slug: `${PREFIX}-real`, kind: "Real", pickup: newPickup });
   await page.getByRole("button", { name: "Create real session" }).click();
 
@@ -179,9 +184,9 @@ test("practice to real with a moved pickup day: fresh credentials, defaults for 
   expect(clone.frameArtKey).toBe(src.frameArtKey);
   expect(clone.questionMap).toEqual(map);
   expect(clone.pickupDate).toBe(newPickup);
-  expect(clone.crewClosesOn).toBe("2026-12-23"); // pickup + 1
-  expect(clone.purgePersonalOn).toBe("2027-01-21"); // pickup + 30
-  expect(clone.purgePublicOn).toBe("2027-01-31");
+  expect(clone.crewClosesOn).toBe(defaultCrewClosesOn(newPickup)); // pickup + 1
+  expect(clone.purgePersonalOn).toBe(defaultRetention(newPickup).purgePersonalOn); // pickup + 30
+  expect(clone.purgePublicOn).toBe(defaultRetention(newPickup).purgePublicOn); // Jan 31 after the pickup year
   expect(clone.windows).toEqual(src.windows);
 
   // No people, no pictures.
@@ -211,9 +216,9 @@ test("practice to practice with the pickup day unchanged copies the schedule and
   await page.getByRole("button", { name: "Create practice session" }).click();
   await page.waitForURL(/\/connect\?cloned=1$/);
   const clone = (await db.select().from(swSessions).where(eq(swSessions.slug, `${PREFIX}-same`)))[0];
-  expect(clone.crewClosesOn).toBe("2027-01-05");
-  expect(clone.purgePersonalOn).toBe("2027-03-01");
-  expect(clone.purgePublicOn).toBe("2027-04-15");
+  expect(clone.crewClosesOn).toBe(SOURCE_RUN_DATES.crewClosesOn);
+  expect(clone.purgePersonalOn).toBe(SOURCE_RUN_DATES.purgePersonalOn);
+  expect(clone.purgePublicOn).toBe(SOURCE_RUN_DATES.purgePublicOn);
   expect(clone.storageQuotaBytes).toBe(250 * MB);
   expect(clone.frameFilePrefix).toBe("");
   expect(clone.questionMap).toEqual(map);

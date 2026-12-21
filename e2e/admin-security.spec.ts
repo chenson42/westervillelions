@@ -29,6 +29,9 @@ async function triggerFailedCredentialsAttempt(page: Page, email: string): Promi
   const csrfResponse = await page.request.get("/api/auth/csrf");
   const { csrfToken } = await csrfResponse.json();
 
+  // maxRedirects: 0 — the failure is recorded before the 302, and its Location is built
+  // from NEXTAUTH_URL (localhost:3000), which is not this server when the suite runs on
+  // another port via PLAYWRIGHT_BASE_URL (B-227).
   await page.request.post("/api/auth/callback/credentials", {
     form: {
       email,
@@ -36,6 +39,7 @@ async function triggerFailedCredentialsAttempt(page: Page, email: string): Promi
       csrfToken,
       json: "true",
     },
+    maxRedirects: 0,
   });
 }
 

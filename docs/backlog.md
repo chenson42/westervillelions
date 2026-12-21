@@ -557,8 +557,8 @@ was deleted on the strength of this review alone.
   (added 2026-12-19 from `docs/work-log/2026-12-19-crew-checkin-old-phone.md`; priority: should-do, before the 2027 practice run)
   v1.106.0 fixed typed sticker numbers, photo saving on phones whose storage refuses Blobs, and scan-from-photo without `createImageBitmap`, all reproduced under simulation only. Ask the 2026 volunteer the questions in that work-log (phone model, OS and browser version, the exact message), then run the old-phone flow by hand on that phone: type a number, take a check-in photo, scan from a photo. Also decide whether a live camera that never decodes needs a "Can't scan? Type the number" nudge after a few seconds.
 
-- [ ] **B-227 — e2e: two tests fail for reasons outside the app (date time-bomb, hard-coded port).**
-  (added 2026-12-19 from the v1.106.0 pre-push; priority: should-do, small)
+- [x] **B-227 — e2e: two tests fail for reasons outside the app (date time-bomb, hard-coded port).**
+  (added 2026-12-19 from the v1.106.0 pre-push; priority: should-do, small; **done 2026-12-21 in v1.108.0**: the clone source dates, the collage and family "photos arrive on" checks and the clone pickup now come from `futureIsoDate()` in `e2e/helpers/santas-workshop-crew.ts`; the security probe posts with `maxRedirects: 0` because the port 3000 came from the sign-in redirect built from `NEXTAUTH_URL`, not from the spec)
   - `e2e/santas-workshop-clone.spec.ts:94` expects no "This date has already passed." warning. Its source session's dates were in the future when it was written (the comment says 2026-11-04) and have now passed. Build the dates relative to today.
   - `e2e/admin-security.spec.ts:65` fails with `ECONNREFUSED ::1:3000` when the suite runs against `PLAYWRIGHT_BASE_URL` on another port. It passed on 2026-12-11 only because an unrelated server happened to be on port 3000. Find the hard-coded origin, likely in a helper or a sign-in callback, and use `baseURL`.
   - Both serial files skip their later tests after the failure: 18 tests in all.
