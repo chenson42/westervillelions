@@ -27,7 +27,7 @@ const deleteWhere = vi.fn();
 
 // Mutable per-test fixture for what `.limit()` resolves to (the "rows" a
 // SELECT would return).
-let selectResolvedRows: Array<{ bytes: Buffer; contentType: string }> = [];
+let selectResolvedRows: Array<{ bytes?: Buffer; contentType?: string; key?: string }> = [];
 
 vi.mock("@/lib/db", () => ({
   db: {
@@ -49,6 +49,9 @@ vi.mock("@/lib/db", () => ({
           where: (...args2: unknown[]) => {
             selectWhere(...args2);
             return {
+              // Awaited directly by existingKeys() (no .limit()).
+              then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) =>
+                Promise.resolve(selectResolvedRows).then(res, rej),
               limit: (...args3: unknown[]) => {
                 selectLimit(...args3);
                 return Promise.resolve(selectResolvedRows);
@@ -190,5 +193,30 @@ describe("DatabaseReceiptStorage", () => {
     // this asserts the adapter does no existence check and never throws for
     // a key with no matching row, matching the interface's no-op contract.
     await expect(storage.delete("receipts/ghost/file.pdf")).resolves.toBeUndefined();
+  });
+});
+
+describe("DatabaseReceiptStorage.existingKeys", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    selectResolvedRows = [];
+  });
+
+  it("selects only the key column with one query and returns the matching keys", async () => {
+    selectResolvedRows = [{ key: "receipts/a/1.pdf" }];
+    const out = await new DatabaseReceiptStorage().existingKeys(["receipts/a/1.pdf", "receipts/a/2.pdf"]);
+    expect([...out]).toEqual(["receipts/a/1.pdf"]);
+    expect(db.select).toHaveBeenCalledTimes(1);
+    const cols = (db.select as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as Record<string, unknown>;
+    expect(Object.keys(cols)).toEqual(["key"]);
+    expect(selectFrom).toHaveBeenCalledWith(ledgerReceiptFiles);
+    expect(selectWhere).toHaveBeenCalledTimes(1);
+    expect(selectLimit).not.toHaveBeenCalled();
+  });
+
+  it("returns an empty set with no query for empty input", async () => {
+    const out = await new DatabaseReceiptStorage().existingKeys([]);
+    expect(out.size).toBe(0);
+    expect(db.select).not.toHaveBeenCalled();
   });
 });

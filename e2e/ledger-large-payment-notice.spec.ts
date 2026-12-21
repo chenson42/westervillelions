@@ -5,6 +5,7 @@ import {
   emailQueue,
   ledgerAuditLog,
   ledgerCategories,
+  ledgerReimbursementReceipts,
   ledgerReimbursements,
   ledgerSettings,
   ledgerTransactions,
@@ -268,8 +269,8 @@ test.describe("large payment notice (DECISION-130)", () => {
     memberUserId = (
       await db.insert(users).values({ email: MEMBER_EMAIL, memberId }).returning({ id: users.id })
     )[0].id;
-    const seed = async (cents: number) =>
-      (
+    const seed = async (cents: number) => {
+      const row = (
         await db
           .insert(ledgerReimbursements)
           .values({
@@ -277,11 +278,18 @@ test.describe("large payment notice (DECISION-130)", () => {
             submittedByUserId: memberUserId,
             amountCents: cents,
             description: `${TAG} reimbursement ${cents}`,
-            receiptStorageKey: "e2e-qa-large-payment/placeholder",
             status: "submitted",
           })
           .returning()
       )[0];
+      // DECISION-132: the receipt is a child row (the legacy column is unread).
+      await db.insert(ledgerReimbursementReceipts).values({
+        reimbursementId: row.id,
+        storageKey: "e2e-qa-large-payment/placeholder",
+        sortOrder: 0,
+      });
+      return row;
+    };
     const pay = (r: { id: string; amountCents: number; updatedAt: Date }) =>
       api.patch(`/api/admin/ledger/reimbursements/${r.id}`, {
         data: {

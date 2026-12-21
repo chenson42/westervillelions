@@ -14,7 +14,7 @@
  *
  * Response 200:
  * {
- *   reimbursements: ReimbursementAdminRow[];  // ReimbursementWithMember + paidByName, fundName; no receiptStorageKey
+ *   reimbursements: ReimbursementAdminRow[];  // ReimbursementWithMember + receipts/receiptCount + paidByName, fundName; no storage key
  *                                             // status=paid is ordered by paidAt desc (board review log, DECISION-106)
  *   total: number;
  * }
@@ -58,10 +58,8 @@ export async function GET(request: NextRequest) {
       offset,
     });
 
-    // Strip receiptStorageKey from the response — never returned in list JSON
-    const safeReimbursements = reimbursements.map(({ receiptStorageKey: _k, ...rest }) => rest);
-
-    return NextResponse.json({ reimbursements: safeReimbursements, total });
+    // Rows carry `receipts` + `receiptCount` and the row type has no storage key (D4).
+    return NextResponse.json({ reimbursements, total });
   } catch (error) {
     console.error("Error listing reimbursements:", error);
     return NextResponse.json({ error: "Failed to list reimbursements" }, { status: 500 });

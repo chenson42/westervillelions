@@ -74,6 +74,23 @@ export function receiptBytesToBodyInit(bytes: Buffer | Uint8Array): Uint8Array<A
   return Uint8Array.from(bytes);
 }
 
+/**
+ * The one streamed-receipt Response (R5): exactly the four headers every
+ * receipt proxy sends, body converted through receiptBytesToBodyInit().
+ */
+export function receiptResponse(stored: { bytes: Buffer | Uint8Array; contentType: string }): Response {
+  return new Response(receiptBytesToBodyInit(stored.bytes), {
+    status: 200,
+    headers: {
+      "Content-Type": stored.contentType,
+      "Content-Disposition": "inline",
+      "Content-Length": stored.bytes.byteLength.toString(),
+      // Prevent caching of financial documents in the browser
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+    },
+  });
+}
+
 // ---------------------------------------------------------------------------
 // ReceiptStorage interface
 // ---------------------------------------------------------------------------
@@ -93,6 +110,12 @@ export interface ReceiptStorage {
    * Returns `null` if the key does not exist (caller should 404).
    */
   read(key: string): Promise<{ bytes: Buffer; contentType: string } | null>;
+
+  /**
+   * Which of the given keys currently have stored bytes (R4). Batch, key-only:
+   * never loads bytes. A typo / never-uploaded guard, not a security boundary.
+   */
+  existingKeys(keys: readonly string[]): Promise<Set<string>>;
 
   /**
    * Delete stored bytes. No-ops silently if the key does not exist.

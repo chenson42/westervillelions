@@ -1,9 +1,10 @@
 /**
  * GET /api/admin/ledger/reimbursements/[id]
  *
- * Returns the full reimbursement detail (with member name).
- * receiptStorageKey is NEVER included in the response — access the receipt
- * via the /receipt proxy route.
+ * Returns the full reimbursement detail (with member name) plus `receipts`
+ * (id, displayName, sortOrder, available) and `receiptCount`. No storage key is
+ * ever included — open a receipt via the /receipt (first) or
+ * /receipts/[receiptId] proxy routes.
  *
  * Gate: LEDGER_VIEW
  *
@@ -50,7 +51,10 @@
  *   code (getTime()), never in SQL: updated_at is written with microseconds and
  *   read back as a millisecond JS Date, so SQL equality would false-409 every
  *   never-edited row. The atomic UPDATE instead pins value columns (amount,
- *   description, receipt key, cause) plus the status set.
+ *   description, cause) plus the status set. The receipt SET is pinned separately
+ *   (DECISION-132): the handler reads the receipt fingerprint BEFORE the row, then in
+ *   the transaction locks the request row FOR UPDATE and re-reads the fingerprint in a
+ *   later statement; a difference rolls the pay back with the same 409.
  *   categoryId is REQUIRED (B-30, DECISION-061); budgetLineId is OPTIONAL and
  *   server-validated for fund / derived fiscal year / category / flow.
  *   In a DB transaction: inserts the expense ledger_transactions row
@@ -78,6 +82,11 @@ import {
 import { eq, and, inArray, isNull } from "drizzle-orm";
 import { validateBankAccountForEntity } from "@/lib/ledger-transaction-validation";
 import { hasFeature } from "@/lib/permissions-server";
+import {
+  getReceiptFingerprint,
+  listReceiptsForRequest,
+  lockReimbursementRow,
+} from "@/lib/ledger-reimbursement-receipts";
 import { FEATURES } from "@/lib/permissions";
 import {
   getReimbursementWithMember,
@@ -175,9 +184,10 @@ export async function GET(
       return NextResponse.json({ error: "Reimbursement not found" }, { status: 404 });
     }
 
-    // Strip receiptStorageKey — access via /receipt proxy only
-    const { receiptStorageKey: _k, ...safe } = reimb;
-    return NextResponse.json({ reimbursement: safe });
+    const receipts = await listReceiptsForRequest(db, id);
+    return NextResponse.json({
+      reimbursement: { ...reimb, receipts, receiptCount: receipts.length },
+    });
   } catch (error) {
     console.error("Error fetching reimbursement:", error);
     return NextResponse.json({ error: "Failed to fetch reimbursement" }, { status: 500 });
@@ -211,6 +221,14 @@ export async function PATCH(
     if (!(await hasFeature(session.user.id, FEATURES.LEDGER_RECORD))) {
       return json("Forbidden", 403);
     }
+
+    // D1: the receipt fingerprint is read BEFORE the row. A writer that commits
+    // between the two reads is then visible to the row read (its updated_at bump
+    // commits atomically with the set), so the expectedUpdatedAt check 409s; a
+    // writer after both reads is caught by the lock-then-fingerprint compare in
+    // the pay transaction. Reject does not need it.
+    const fingerprintAtRead =
+      action === "pay" ? await getReceiptFingerprint(db, id) : null;
 
     const reimb = await getReimbursementWithMember(id);
     if (!reimb) {
@@ -412,6 +430,16 @@ export async function PATCH(
     const isLegacyApproved = reimb.status === "approved";
 
     await db.transaction(async (tx) => {
+      // R7: lock the request row first (every receipt-set writer locks it first,
+      // so lock order is request then children), then re-read the receipt
+      // fingerprint as a SEPARATE later statement (a fresh read-committed
+      // snapshot sees any committed writer). A change since the handler's read
+      // rolls the pay back with the stale 409; nothing is inserted yet.
+      const locked = await lockReimbursementRow(tx, id);
+      if (!locked) throw new ReimbursementConflictError();
+      const fingerprintNow = await getReceiptFingerprint(tx, id);
+      if (fingerprintNow !== fingerprintAtRead) throw new ReimbursementConflictError();
+
       const [newTxn] = await tx
         .insert(ledgerTransactions)
         .values({
@@ -445,7 +473,7 @@ export async function PATCH(
       newTxnId = newTxn.id;
 
       // Atomic guard: pins status and every value copied onto the transaction
-      // (amount, description, receipt key, cause) to what this handler read, so
+      // (amount, description, cause) to what this handler read, so
       // a member edit between the read and this write cannot post unseen values.
       // No timestamp column appears here (precision trap, see header).
       // Legacy approved rows keep their real reviewer/board history (R-2).
@@ -465,7 +493,6 @@ export async function PATCH(
             inArray(ledgerReimbursements.status, [...REIMBURSEMENT_ACTIONABLE_STATUSES]),
             eq(ledgerReimbursements.amountCents, reimb.amountCents),
             eq(ledgerReimbursements.description, reimb.description),
-            eq(ledgerReimbursements.receiptStorageKey, reimb.receiptStorageKey),
             reimb.beneficiaryCause === null
               ? isNull(ledgerReimbursements.beneficiaryCause)
               : eq(ledgerReimbursements.beneficiaryCause, reimb.beneficiaryCause),

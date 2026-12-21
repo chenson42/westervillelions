@@ -1,44 +1,44 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import type { SubmitReimbursementRequest } from "@/lib/reimbursement-receipts";
+import ReimbursementReceiptsField, {
+  type ReceiptsFieldState,
+} from "./reimbursement-receipts-field";
 
 // ------------------------------------------------------------------
 // ReimbursementSubmitForm
 // ------------------------------------------------------------------
 
+const NO_RECEIPTS: ReceiptsFieldState = {
+  keys: [],
+  canSubmit: false,
+  blockingMessage: "Attach at least one receipt.",
+  count: 0,
+};
+
 /**
- * Two-step form for submitting a reimbursement request:
- *   Step 1: POST file to /api/members/reimbursements/upload → receives { key }
- *   Step 2: POST form data (including receiptStorageKey) to /api/members/reimbursements
+ * Reimbursement request form. Receipts upload as they are picked (inside
+ * ReimbursementReceiptsField, one at a time) and the form submits one JSON POST
+ * carrying the total and the list of opaque storage keys. The browser never
+ * receives a blob URL, only keys (DECISION-020, DECISION-132).
  *
- * The browser never receives a blob URL — only an opaque storage key (DECISION-020).
+ * A failed submit keeps every uploaded key, so a retry never re-uploads.
  *
- * No fund picker — treasurer assigns fund at pay time (R-3).
+ * No fund picker: the treasurer assigns the fund at pay time (R-3).
  */
 export function ReimbursementSubmitForm({ onSuccess }: { onSuccess?: () => void }) {
   const router = useRouter();
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [amount, setAmount] = useState("");
   const [description, setDescription] = useState("");
   const [cause, setCause] = useState("");
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [receipts, setReceipts] = useState<ReceiptsFieldState>(NO_RECEIPTS);
+  const [resetSignal, setResetSignal] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0] ?? null;
-    if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      toast.error("Receipt file must be 10 MB or smaller.");
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
-    setSelectedFile(file);
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -64,50 +64,27 @@ export function ReimbursementSubmitForm({ onSuccess }: { onSuccess?: () => void 
       return;
     }
 
-    if (!selectedFile) {
-      toast.error("A receipt file is required. Please attach a PDF, JPEG, or PNG.");
+    if (receipts.keys.length === 0) {
+      toast.error("Attach at least one receipt.");
+      return;
+    }
+    if (!receipts.canSubmit) {
+      toast.error(receipts.blockingMessage ?? "Wait for your receipts to finish uploading.");
       return;
     }
 
-    setUploading(true);
-    let receiptStorageKey: string;
-    try {
-      // Step 1: Upload the receipt file
-      const formData = new FormData();
-      formData.append("file", selectedFile);
-
-      const uploadRes = await fetch("/api/members/reimbursements/upload", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!uploadRes.ok) {
-        const data = await uploadRes.json().catch(() => ({}));
-        throw new Error(data.error || "Failed to upload receipt. Please try again.");
-      }
-
-      const uploadData = await uploadRes.json();
-      receiptStorageKey = uploadData.key as string;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Receipt upload failed. Please try again.");
-      setUploading(false);
-      return;
-    } finally {
-      setUploading(false);
-    }
-
-    // Step 2: Submit the reimbursement request
     setSubmitting(true);
     try {
+      const body: SubmitReimbursementRequest = {
+        amountCents,
+        description: description.trim(),
+        beneficiaryCause: cause.trim() || undefined,
+        receiptStorageKeys: receipts.keys,
+      };
       const res = await fetch("/api/members/reimbursements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amountCents,
-          description: description.trim(),
-          beneficiaryCause: cause.trim() || undefined,
-          receiptStorageKey,
-        }),
+        body: JSON.stringify(body),
       });
 
       if (!res.ok) {
@@ -120,8 +97,7 @@ export function ReimbursementSubmitForm({ onSuccess }: { onSuccess?: () => void 
       setAmount("");
       setDescription("");
       setCause("");
-      setSelectedFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      setResetSignal((n) => n + 1);
       router.refresh();
       onSuccess?.();
     } catch (err) {
@@ -133,7 +109,7 @@ export function ReimbursementSubmitForm({ onSuccess }: { onSuccess?: () => void 
     }
   }
 
-  const busy = uploading || submitting;
+  const busy = submitting;
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -200,41 +176,24 @@ export function ReimbursementSubmitForm({ onSuccess }: { onSuccess?: () => void 
         />
       </div>
 
-      {/* Receipt upload */}
-      <div>
-        <label htmlFor="reimb-receipt" className="block text-sm font-medium text-gray-700 mb-1">
-          Receipt <span className="text-gray-400 font-normal text-xs">(required — PDF, JPEG, or PNG, max 10 MB)</span>
-        </label>
-        <input
-          id="reimb-receipt"
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,.jpg,.jpeg,.png"
-          onChange={handleFileChange}
-          required
-          disabled={busy}
-          className="block w-full text-sm text-gray-700 file:mr-4 file:rounded-lg file:border-0 file:bg-lions-blue file:px-4 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-lions-blue-dark file:transition disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-lions-blue rounded-lg"
-          aria-describedby="reimb-receipt-hint"
-        />
-        <p id="reimb-receipt-hint" className="mt-1 text-xs text-gray-400">
-          {selectedFile
-            ? `Selected: ${selectedFile.name} (${(selectedFile.size / 1024).toFixed(0)} KB)`
-            : "No file selected"}
-        </p>
-      </div>
+      {/* Receipts */}
+      <ReimbursementReceiptsField
+        disabled={busy}
+        onChange={setReceipts}
+        resetSignal={resetSignal}
+      />
 
       {/* Submit button */}
       <button
         type="submit"
-        disabled={busy}
+        disabled={busy || !receipts.canSubmit}
         className="w-full bg-lions-blue text-white px-6 py-3 rounded-lg font-semibold hover:bg-lions-blue-dark transition disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-lions-blue min-h-[44px]"
       >
-        {uploading
-          ? "Uploading receipt…"
-          : submitting
-          ? "Submitting request…"
-          : "Submit Reimbursement Request"}
+        {submitting ? "Submitting request…" : "Submit Reimbursement Request"}
       </button>
+      {!receipts.canSubmit && receipts.blockingMessage && (
+        <p className="-mt-3 text-xs text-gray-500">{receipts.blockingMessage}</p>
+      )}
     </form>
   );
 }

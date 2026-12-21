@@ -28,6 +28,30 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ---
 
+## DECISION-132: A reimbursement request owns 1 to 20 receipts in a child table; the paid transaction never copies a key; the pay guard becomes a row lock plus a receipt fingerprint (amends DECISION-106 item 4)
+
+**Status:** Resolved (2026-12-21, v1.107.0; Phase 5 PASS, Phase 6 SHIP WITH NOTES, each factual sentence re-read against QA's results). Proposed at Phase 3, 2026-12-21. Amends DECISION-106 item 4 (the receipt-key pin in the pay UPDATE). Extends DECISION-020 and DECISION-040 (the storage interface gains a batch existence check).
+**Date:** 2026-12-21
+**Design:** `docs/work-log/2026-12-21-reimbursement-multiple-receipts.md` (Phase 1 analyst, Phase 2 architect R1 to R11, Phase 3 tech-lead D1 to D13).
+
+**Context:** A request carried exactly one receipt (`ledger_reimbursements.receipt_storage_key`, NOT NULL), so a member with ten independent receipts for one event filed ten requests and the treasurer paid ten times (user, 2026-12-21). The paid ledger expense never held the request's receipt: the pay route does not write `ledger_transactions.receipt_storage_key`; the register, `isReceiptMissing` and the SQL filter all reach it through `ledger_reimbursements.ledger_transaction_id`.
+
+**Decision:**
+1. **One total, many receipts.** A request has one amount, one description, one optional cause and 1 to 20 receipts (cap 20 and "no partial payment, reject and resubmit" are defaults adopted from the user's standing instruction; per-receipt amounts and partial pay are B-228). Receipts live in `ledger_reimbursement_receipts` (`id`, `reimbursement_id` ON DELETE CASCADE with the explicit short FK name `ledger_reimb_receipts_reimbursement_fk` because the derived name is 74 characters, `storage_key`, `sort_order`, `created_at`), unique on `(reimbursement_id, storage_key)`, read `ORDER BY sort_order, id`. No global unique on the key, no FK to `ledger_receipt_files`, no key-format CHECK (the app validates on write).
+2. **The paid transaction does not copy or reference a receipt key.** The link stays derived through `ledger_reimbursements.ledger_transaction_id`. A copied key would let the transaction edit route's delete-on-replace (DECISION-040 fix a) destroy the request's receipt; the register and the missing-receipt check keep working unchanged.
+3. **One reader, one-release compatibility.** `src/lib/ledger-reimbursement-receipts.ts` is the only module that touches the child table or the legacy column. The legacy column is nullable and unread except by that module: a request with zero receipt rows shows the legacy key as one synthetic receipt (served only by `/receipt`), creates and replaces dual-write the first key into it, and POST/PATCH accept the single `receiptStorageKey` field as a one-element list. Reason: the migration runs in the build while old code still serves, and a code rollback must still find a receipt. B-229 removes all of it after one release. The reimbursement row TYPE omits the legacy key (`ReimbursementRow`), so tsc finds any other reader.
+4. **Migration is replay-safe.** The backfill inserts one row per request that has **no receipt rows at all** (never "key not present", so a replay cannot resurrect a removed receipt), inside a block guarded by `information_schema.columns` for the legacy column, so the later column drop does not break every deploy replay.
+5. **Pay-time concurrency (amends DECISION-106 item 4).** The receipt-key pin leaves the atomic UPDATE (a child set cannot be pinned reliably by a sub-select, and timestamp pins are a documented precision trap). Instead, inside the pay transaction: lock the request row `FOR UPDATE`, then, as a separate later statement, read the receipt fingerprint (ordered receipt ids) and compare it with the fingerprint the handler took, throwing the existing conflict (409) on difference. **The handler reads the fingerprint before it reads the row**, because the reverse order leaves a window in which a committed receipt change is invisible to both checks. Every receipt-set writer locks the request row first, then changes children, then bumps `updated_at` in the same transaction (lock order is always request row then children). Amount, description, cause and status pins are unchanged. (The ordering is pinned by call-order unit tests; the race itself is not reproduced live.)
+6. **Storage gains `existingKeys(keys)`** (batch, key column only, never `read()` as a probe) on both adapters. Submit and PATCH verify every key before writing (400 "did not finish uploading"); this is a typo and never-uploaded guard, not a security boundary: keys are still not bound to the uploader and an unguessable UUID remains the only protection (accepted residual, Phase 5 live check C1). The list DTO carries `available: boolean` from one `existingKeys` call per list, fail-open.
+7. **Shared helpers.** `receiptResponse()` in `receipt-storage/index.ts` is the one bytes-streaming `Response` (the four existing copies had identical headers); two reimbursement routes plus the two new ones use it now, the other two copies are B-231 (a scan test allowlists exactly those two). `src/lib/receipt-upload-client.ts` is the single home of the client prepare/upload decision (HEIC, resize, 413 mapping); `ReceiptFileInput` takes a required `uploadUrl`.
+8. **Emails.** The treasurer email and the board notice each gain "Receipts: N attached"; no attachments, no file links. Still best-effort after the commit and not a durable-claim path (DECISION-102/103 do not apply; adding a "notified" marker would flip that and return to Phase 2).
+
+**Rationale:** A child table is the smallest shape that stops ten requests becoming ten payments without changing what a payment is; leaving the transaction receiptless keeps the one place that deletes bytes away from the request's files. The one-release compatibility costs one file to delete and removes two failure windows (rolling deploy, rollback). Locking the row and comparing a fingerprint is the only mechanism that also covers a set-valued field; reading the fingerprint first is what makes it sound.
+
+**Impact:** New table and migration (0118 unless taken), `schema.ts`, the carrier/parser/reader modules, two new byte routes, member and admin route changes, a multi-file member form, a Receipts dialog, e2e fixture edits. CLAUDE.md "Expense Reimbursements" bullet is updated at release prep. Follow-ups: B-228 to B-231.
+
+---
+
 ## DECISION-131: A typed sticker number is the club sticker's link (narrows DECISION-121's opaque tag code)
 
 **Status:** Resolved
@@ -1090,7 +1114,7 @@ purging visit; and production's first real purge is on/after 2026-10-13 (oldest 
 
 **Treasurer confirmation 2026-10-02:** the September 2026 citation stands as written (no minute reference to add); no reimbursement ceiling for now — "we can tweak in the future" (B-84 remains the typo-guard consolidation only).
 
-**Status:** Resolved **Extended by DECISION-130 (Proposed, 2026-11-21): a paid reimbursement over the threshold also notifies board@.**
+**Status:** Resolved **Extended by DECISION-130 (Proposed, 2026-11-21): a paid reimbursement over the threshold also notifies board@.** **(item 4 amended by DECISION-132, 2026-12-21: the receipt-key pin in the pay UPDATE becomes a row lock plus a receipt fingerprint.)**
 **Date:** 2026-10-01
 **Clarified 2026-10-02 by DECISION-114:** item 3 stands (the approval stamp IS the lock and no correction may null or change it). A paid reimbursement's bank account, category, date, method, check number and description can be corrected through the audited `/correct` route, and Mark Paid now captures the bank account and check number.
 

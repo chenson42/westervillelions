@@ -55,6 +55,15 @@ export class LocalReceiptStorage implements ReceiptStorage {
     return { bytes, contentType };
   }
 
+  /** Which of the given keys exist (traversal-safe `resolve`; a hostile key resolves under the root and is simply absent). */
+  async existingKeys(keys: readonly string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const key of keys) {
+      if (fs.existsSync(this.resolve(key))) out.add(key);
+    }
+    return out;
+  }
+
   async delete(key: string): Promise<void> {
     const target = this.resolve(key);
     if (fs.existsSync(target)) fs.unlinkSync(target);

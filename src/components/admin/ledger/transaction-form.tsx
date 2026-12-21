@@ -837,6 +837,8 @@ export default function TransactionForm({
                 </p>
               )}
               <ReceiptFileInput
+                uploadUrl="/api/admin/ledger/transactions/upload"
+                capture="environment"
                 idSuffix={isEdit ? `-${initialValues!.id}` : "-new"}
                 onUploaded={(result) => setPendingReceipt(result)}
                 onCancel={existingReceiptKey ? () => setReplacingReceipt(false) : undefined}

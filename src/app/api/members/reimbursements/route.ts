@@ -27,15 +27,19 @@
  * rejects (DECISION-106). board@ is a club list, so outside production
  * sendEmail() queues it as blocked_non_production. Not a durable-claim path.
  *
- * Body:
+ * Body (SubmitReimbursementRequest, src/lib/reimbursement-receipts.ts):
  * {
- *   amountCents: number;        // > 0 and <= 1_000_000 ($10,000 ceiling)
- *   description: string;        // required, max 1000 chars
- *   receiptStorageKey: string;  // opaque key from upload route, pattern receipts/<uuid>/<name>
- *   beneficiaryCause?: string;  // optional, max 200 chars
+ *   amountCents: number;          // > 0 and <= 1_000_000 ($10,000 ceiling), ONE total for the request
+ *   description: string;          // required, max 1000 chars
+ *   receiptStorageKeys: string[]; // 1 to 20 opaque keys from the upload route, receipts/<uuid>/<name>
+ *   beneficiaryCause?: string;    // optional, max 200 chars
  * }
+ * A stale browser tab may still send the single legacy `receiptStorageKey`; it is accepted
+ * for one release as a one-element list (DECISION-132, B-229 removes it). Every key must
+ * already exist in receipt storage (a typo / never-uploaded guard, not a security boundary).
+ * The request and its receipts are written in one transaction.
  *
- * Response 201: { id }
+ * Response 201: { id, receiptCount }
  * Response 409: duplicate submission detected (same member, same amount+description within 60s)
  */
 
@@ -55,7 +59,10 @@ import { sendBulkMemberEmail, sendEmail } from "@/lib/email";
 import { BOARD_EMAIL } from "@/lib/club-contacts";
 import { escapeHtml, getFromEmail, getAppUrl } from "@/lib/email-compose";
 import { FEATURES } from "@/lib/permissions";
-import { RECEIPT_KEY_REGEX } from "@/lib/receipt-storage";
+import { getReceiptStorage } from "@/lib/receipt-storage";
+import { parseReceiptKeysInput } from "@/lib/reimbursement-receipt-input";
+import { createReimbursementWithReceipts } from "@/lib/ledger-reimbursement-receipts";
+import type { SubmitReimbursementResponse } from "@/lib/reimbursement-receipts";
 
 const AMOUNT_MAX = 1_000_000; // $10,000 ceiling for a single reimbursement
 const DESC_MAX_LEN = 1000;
@@ -74,12 +81,11 @@ export async function GET(_request: NextRequest) {
       );
     }
 
+    // Rows carry `receipts` (id, display name, order, availability) and
+    // `receiptCount`; the row type has no storage key (DECISION-132, D4).
     const reimbursements = await listReimbursementsForMember(session.user.memberId);
 
-    // Strip receiptStorageKey — never returned to the browser
-    const safe = reimbursements.map(({ receiptStorageKey: _k, ...rest }) => rest);
-
-    return NextResponse.json({ reimbursements: safe });
+    return NextResponse.json({ reimbursements });
   } catch (error) {
     console.error("Error listing member reimbursements:", error);
     return NextResponse.json({ error: "Failed to list reimbursements" }, { status: 500 });
@@ -126,14 +132,23 @@ export async function POST(request: NextRequest) {
     }
     const description = rawDescription.trim().slice(0, DESC_MAX_LEN);
 
-    // Validate receiptStorageKey — format check (opaque key, not a URL)
-    const rawKey = body.receiptStorageKey;
-    if (!rawKey || typeof rawKey !== "string") {
-      return NextResponse.json({ error: "receiptStorageKey is required" }, { status: 400 });
-    }
-    if (!RECEIPT_KEY_REGEX.test(rawKey)) {
+    // Validate the receipt keys (1 to 20; legacy single field accepted for one release)
+    const parsedKeys = parseReceiptKeysInput(body, { required: true });
+    if (!parsedKeys.ok || !parsedKeys.keys) {
       return NextResponse.json(
-        { error: "receiptStorageKey format is invalid" },
+        { error: parsedKeys.ok ? "Attach at least one receipt." : parsedKeys.error },
+        { status: 400 },
+      );
+    }
+    const keys = parsedKeys.keys;
+
+    // Every key must exist in storage: catches a typo or a file that never
+    // finished uploading. One batch, key-only query. NOT a security boundary:
+    // keys are not bound to the uploader, an unguessable UUID is the protection.
+    const present = await getReceiptStorage().existingKeys(keys);
+    if (keys.some((k) => !present.has(k))) {
+      return NextResponse.json(
+        { error: "One of your receipts did not finish uploading. Remove it and attach the file again." },
         { status: 400 },
       );
     }
@@ -166,19 +181,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Insert
-    const [newReimb] = await db
-      .insert(ledgerReimbursements)
-      .values({
+    // Insert the request and its receipts in one transaction (emails stay outside).
+    const newReimb = await createReimbursementWithReceipts(
+      db,
+      {
         submittedByMemberId: session.user.memberId,
         submittedByUserId: session.user.id,
         amountCents,
         description,
         beneficiaryCause,
-        receiptStorageKey: rawKey,
-        status: "submitted",
-      })
-      .returning({ id: ledgerReimbursements.id });
+      },
+      keys,
+    );
 
     let submitterName = "A member";
 
@@ -230,6 +244,7 @@ export async function POST(request: NextRequest) {
 <ul>
   <li><strong>Submitted by:</strong> ${escapeHtml(submitterName)}</li>
   <li><strong>Amount:</strong> $${amountDollars}</li>
+  <li><strong>Receipts:</strong> ${keys.length} attached</li>
   <li><strong>Description:</strong> ${escapeHtml(description)}</li>
   ${beneficiaryCause ? `<li><strong>Cause:</strong> ${escapeHtml(beneficiaryCause)}</li>` : ""}
 </ul>
@@ -272,6 +287,7 @@ export async function POST(request: NextRequest) {
 <ul>
   <li><strong>Submitted by:</strong> ${escapeHtml(submitterName)}</li>
   <li><strong>Amount:</strong> $${amountDollars}</li>
+  <li><strong>Receipts:</strong> ${keys.length} attached</li>
   <li><strong>Description:</strong> ${escapeHtml(description)}</li>
   ${beneficiaryCause ? `<li><strong>Cause:</strong> ${escapeHtml(beneficiaryCause)}</li>` : ""}
 </ul>
@@ -294,7 +310,8 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({ id: newReimb.id }, { status: 201 });
+    const response: SubmitReimbursementResponse = { id: newReimb.id, receiptCount: keys.length };
+    return NextResponse.json(response, { status: 201 });
   } catch (error) {
     console.error("Error creating reimbursement:", error);
     return NextResponse.json({ error: "Failed to submit reimbursement" }, { status: 500 });
