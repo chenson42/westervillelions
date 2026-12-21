@@ -201,7 +201,7 @@ describe("validateMagicBytes", () => {
 // rather than pasting a third copy for the new transaction routes. These
 // tests guard that the hoist didn't change behavior.
 
-import { RECEIPT_KEY_REGEX, receiptBytesToBodyInit } from "./index";
+import { RECEIPT_KEY_REGEX, receiptBytesToBodyInit, receiptResponse } from "./index";
 
 describe("RECEIPT_KEY_REGEX", () => {
   it("accepts a well-formed key: receipts/<uuid>/<filename>", () => {
@@ -297,5 +297,42 @@ describe("receiptBytesToBodyInit", () => {
 
     expect(body.byteLength).toBe(bytes.byteLength);
     expect(Buffer.from(body).toString("utf8")).toBe(bytes.toString("utf8"));
+  });
+});
+
+describe("LocalReceiptStorage.existingKeys", () => {
+  it("returns exactly the keys that exist, an empty set for empty input, and treats a traversal-looking key as nonexistent", async () => {
+    const { storage, tmpDir } = makeTmpStorage();
+    try {
+      await storage.save("receipts/abc-123/a.pdf", Buffer.from("x"), "application/pdf");
+      const out = await storage.existingKeys([
+        "receipts/abc-123/a.pdf",
+        "receipts/abc-123/missing.pdf",
+        "../../etc/passwd",
+      ]);
+      expect([...out]).toEqual(["receipts/abc-123/a.pdf"]);
+      expect((await storage.existingKeys([])).size).toBe(0);
+    } finally {
+      rmrf(tmpDir);
+    }
+  });
+});
+
+describe("receiptResponse", () => {
+  it("sets exactly the four headers and a body equal to the stored bytes, including a pooled Buffer with a nonzero byteOffset", async () => {
+    const pool = Buffer.alloc(200, 0xaa);
+    pool.write("receipt-bytes", 50, "utf8");
+    const view = Buffer.from(pool.buffer, pool.byteOffset + 50, 13);
+    const res = receiptResponse({ bytes: view, contentType: "application/pdf" });
+    expect(res.status).toBe(200);
+    expect([...res.headers.keys()].sort()).toEqual([
+      "cache-control",
+      "content-disposition",
+      "content-length",
+      "content-type",
+    ]);
+    expect(res.headers.get("content-length")).toBe("13");
+    expect(res.headers.get("cache-control")).toBe("no-store, no-cache, must-revalidate");
+    expect(Buffer.from(await res.arrayBuffer()).toString("utf8")).toBe("receipt-bytes");
   });
 });

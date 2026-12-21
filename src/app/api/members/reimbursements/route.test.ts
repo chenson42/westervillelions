@@ -6,14 +6,29 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { NextRequest } from "next/server";
 
-const h = vi.hoisted(() => ({ dupes: [] as unknown[] }));
+const h = vi.hoisted(() => ({
+  dupes: [] as unknown[],
+  present: null as Set<string> | null, // null = every key exists
+}));
 
 vi.mock("@/lib/db", () => ({
   db: {
     select: () => ({ from: () => ({ where: () => ({ limit: async () => h.dupes }) }) }),
-    insert: () => ({ values: () => ({ returning: async () => [{ id: "r-new" }] }) }),
+    transaction: vi.fn(),
   },
 }));
+vi.mock("@/lib/ledger-reimbursement-receipts", () => ({
+  createReimbursementWithReceipts: vi.fn(),
+}));
+vi.mock("@/lib/receipt-storage", async (orig) => {
+  const actual = await orig<typeof import("@/lib/receipt-storage")>();
+  return {
+    ...actual,
+    getReceiptStorage: () => ({
+      existingKeys: async (keys: string[]) => h.present ?? new Set(keys),
+    }),
+  };
+});
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/ledger-queries", () => ({
   listReimbursementsForMember: vi.fn(),
@@ -28,7 +43,9 @@ vi.mock("@/lib/email-compose", () => ({
   getAppUrl: () => "https://app.example.com",
 }));
 
-import { POST } from "./route";
+import { GET, POST } from "./route";
+import { createReimbursementWithReceipts } from "@/lib/ledger-reimbursement-receipts";
+import { listReimbursementsForMember } from "@/lib/ledger-queries";
 import { auth } from "@/lib/auth";
 import { FEATURES } from "@/lib/permissions";
 import { getEmailsForFeature, getReimbursementWithMember } from "@/lib/ledger-queries";
@@ -44,12 +61,16 @@ const treasurerOk = {
   email: "treasurer@example.com",
 };
 
+const KEY1 = "receipts/11111111-1111-1111-1111-111111111111/r.pdf";
+const KEY2 = "receipts/22222222-2222-2222-2222-222222222222/s.png";
+const KEY3 = "receipts/33333333-3333-3333-3333-333333333333/t.jpg";
+
 function req(over: Record<string, unknown> = {}): NextRequest {
   return {
     json: async () => ({
       amountCents: 4500,
       description: "Supplies",
-      receiptStorageKey: "receipts/11111111-1111-1111-1111-111111111111/r.pdf",
+      receiptStorageKeys: [KEY1],
       ...over,
     }),
   } as unknown as NextRequest;
@@ -64,6 +85,9 @@ let error: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   h.dupes = [];
+  h.present = null;
+  vi.mocked(createReimbursementWithReceipts).mockReset();
+  vi.mocked(createReimbursementWithReceipts).mockResolvedValue({ id: "r-new" });
   vi.mocked(auth).mockResolvedValue({
     user: { id: "u-sub", memberId: "m-sub", email: "sub@example.com" },
   } as never);
@@ -235,5 +259,101 @@ describe("board notice (2026-12-03)", () => {
     expect(logged).toContain("board notice failed");
     expect(logged).toContain("r-new");
     expect(logged).not.toContain("@");
+  });
+});
+
+describe("multiple receipts (DECISION-132)", () => {
+  it("201 with three keys calls createReimbursementWithReceipts once with the keys in order and returns { id, receiptCount: 3 }", async () => {
+    const res = await POST(req({ receiptStorageKeys: [KEY1, KEY2, KEY3] }));
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ id: "r-new", receiptCount: 3 });
+    expect(createReimbursementWithReceipts).toHaveBeenCalledTimes(1);
+    const [, values, keys] = vi.mocked(createReimbursementWithReceipts).mock.calls[0];
+    expect(keys).toEqual([KEY1, KEY2, KEY3]);
+    expect(values).toMatchObject({
+      submittedByMemberId: "m-sub",
+      submittedByUserId: "u-sub",
+      amountCents: 4500,
+      description: "Supplies",
+    });
+  });
+
+  it("accepts the legacy single receiptStorageKey as one receipt (stale-tab compat)", async () => {
+    const res = await POST(req({ receiptStorageKeys: undefined, receiptStorageKey: KEY2 }));
+    expect(res.status).toBe(201);
+    expect(vi.mocked(createReimbursementWithReceipts).mock.calls[0][2]).toEqual([KEY2]);
+    expect((await res.json()).receiptCount).toBe(1);
+  });
+
+  it.each([
+    ["no keys", { receiptStorageKeys: [] }],
+    ["21 keys", { receiptStorageKeys: Array.from({ length: 21 }, (_, i) => `receipts/${String(i).padStart(8, "0")}-1111-1111-1111-111111111111/r.pdf`) }],
+    ["a duplicate", { receiptStorageKeys: [KEY1, KEY1] }],
+    ["a bad key shape", { receiptStorageKeys: [KEY1, "../../x"] }],
+    ["neither field", { receiptStorageKeys: undefined }],
+  ])("400 for %s and writes nothing", async (_n, over) => {
+    const res = await POST(req(over));
+    expect(res.status).toBe(400);
+    expect(createReimbursementWithReceipts).not.toHaveBeenCalled();
+    expect(sendBulkMemberEmail).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("400 when existingKeys omits one key, and writes nothing", async () => {
+    h.present = new Set([KEY1]);
+    const res = await POST(req({ receiptStorageKeys: [KEY1, KEY2] }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe(
+      "One of your receipts did not finish uploading. Remove it and attach the file again.",
+    );
+    expect(createReimbursementWithReceipts).not.toHaveBeenCalled();
+  });
+
+  it("treasurer email and board notice both say 'Receipts: 3 attached', with no attachment and no file link", async () => {
+    await POST(req({ receiptStorageKeys: [KEY1, KEY2, KEY3] }));
+    const bulk = vi.mocked(sendBulkMemberEmail).mock.calls[0][0];
+    const board = vi.mocked(sendEmail).mock.calls[0][0];
+    for (const html of [bulk.recipients[0].html, board.html]) {
+      expect(html).toContain("Receipts:</strong> 3 attached");
+      expect(html).not.toContain("/receipt");
+      expect(html).not.toContain("receipts/");
+    }
+    expect(bulk).not.toHaveProperty("attachments");
+    expect(board).not.toHaveProperty("attachments");
+  });
+
+  it("201 is unaffected when both emails throw", async () => {
+    vi.mocked(sendBulkMemberEmail).mockRejectedValue(new Error("boom"));
+    vi.mocked(sendEmail).mockRejectedValue(new Error("boom"));
+    expect((await POST(req({ receiptStorageKeys: [KEY1, KEY2] }))).status).toBe(201);
+  });
+
+  it("409 duplicate guard unchanged and writes nothing", async () => {
+    h.dupes = [{ id: "r-old" }];
+    const res = await POST(req());
+    expect(res.status).toBe(409);
+    expect(createReimbursementWithReceipts).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET list", () => {
+  it("returns the receipts and receiptCount it is given for each row, and no storage key", async () => {
+    vi.mocked(listReimbursementsForMember).mockResolvedValue([
+      {
+        id: "r-1",
+        description: "Party",
+        receipts: [
+          { id: "a", displayName: "a.pdf", sortOrder: 0, available: true },
+          { id: "b", displayName: "b.pdf", sortOrder: 1, available: true },
+        ],
+        receiptCount: 2,
+      },
+    ] as never);
+    const res = await GET({} as NextRequest);
+    const body = await res.json();
+    expect(body.reimbursements[0].receiptCount).toBe(2);
+    expect(body.reimbursements[0].receipts).toHaveLength(2);
+    expect(JSON.stringify(body)).not.toContain("receiptStorageKey");
+    expect(JSON.stringify(body)).not.toContain("receipts/");
   });
 });

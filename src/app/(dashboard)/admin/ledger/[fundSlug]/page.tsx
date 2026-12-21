@@ -23,6 +23,9 @@ import ReconcileToggle, { ReconcileAllButton } from "@/components/admin/ledger/r
 import TxnDonorActions from "@/components/admin/ledger/txn-donor-actions";
 import ReceiptWaiverControl from "@/components/admin/ledger/receipt-waiver-control";
 import RowHighlighter from "@/components/admin/ledger/row-highlighter";
+import ReceiptsDialog from "@/components/admin/ledger/receipts-dialog";
+import { listReceiptsForRequests } from "@/lib/ledger-reimbursement-receipts";
+import { receiptCellKind, type ReceiptRef } from "@/lib/reimbursement-receipts";
 import ReceiptIssuerNote from "@/components/admin/ledger/receipt-issuer-note";
 import { loadMirrorProjections } from "@/lib/ledger-category-queries";
 import { listMoveRegisterContext } from "@/lib/ledger-fund-move-preview";
@@ -228,6 +231,11 @@ export default async function AdminLedgerFundPage({
       .filter((t) => t.flow === "expense" && !t.receiptStorageKey && !t.transferGroupId)
       .map((t) => t.id),
   ).catch(() => new Map<string, string>());
+  // The receipts of those paid requests, in one batch read. Failure degrades to
+  // the single "View receipt" link, which still opens the first receipt.
+  const receiptsByReimbursementId = await listReceiptsForRequests(db, [
+    ...reimbursementIdByTxnId.values(),
+  ]).catch(() => new Map<string, ReceiptRef[]>());
 
   // The sweep chip of every row, from ONE read (two selects for the whole page,
   // never one per row; B-172 Inc 2b, B11). A failure only drops the chips: the
@@ -478,14 +486,10 @@ export default async function AdminLedgerFundPage({
                                 View receipt
                               </a>
                             ) : reimbursementIdByTxnId.has(txn.id) ? (
-                              <a
-                                href={`/api/admin/ledger/reimbursements/${reimbursementIdByTxnId.get(txn.id)}/receipt`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-xs font-semibold text-lions-blue hover:text-lions-blue-dark transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded"
-                              >
-                                View receipt
-                              </a>
+                              <PaidReimbursementReceipts
+                                reimbursementId={reimbursementIdByTxnId.get(txn.id)!}
+                                receipts={receiptsByReimbursementId.get(reimbursementIdByTxnId.get(txn.id)!)}
+                              />
                             ) : txn.receiptWaivedAt ? (
                               <>
                                 <span
@@ -657,5 +661,40 @@ export default async function AdminLedgerFundPage({
         </p>
       )}
     </div>
+  );
+}
+
+const RECEIPT_LINK_CLASS =
+  "text-xs font-semibold text-lions-blue hover:text-lions-blue-dark transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded";
+
+/**
+ * Receipt cell of a paid-reimbursement row. The receipts live on the request,
+ * never on the ledger row (DECISION-132): one receipt keeps the direct link,
+ * several open the shared list, an unreadable lookup falls back to the link.
+ */
+function PaidReimbursementReceipts({
+  reimbursementId,
+  receipts,
+}: {
+  reimbursementId: string;
+  receipts: ReceiptRef[] | undefined;
+}) {
+  const base = `/api/admin/ledger/reimbursements/${reimbursementId}`;
+  if (receipts && receiptCellKind(receipts) === "multiple") {
+    return (
+      <ReceiptsDialog title="Receipts for this reimbursement" base={base} receipts={receipts}>
+        <button type="button" className={`${RECEIPT_LINK_CLASS} min-h-[44px]`}>
+          Receipts ({receipts.length})
+        </button>
+      </ReceiptsDialog>
+    );
+  }
+  if (receipts && receiptCellKind(receipts) === "single" && !receipts[0].available) {
+    return <span className="text-xs text-gray-500">File not found</span>;
+  }
+  return (
+    <a href={`${base}/receipt`} target="_blank" rel="noopener noreferrer" className={RECEIPT_LINK_CLASS}>
+      View receipt
+    </a>
   );
 }

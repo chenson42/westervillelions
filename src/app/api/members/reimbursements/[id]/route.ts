@@ -14,13 +14,18 @@
  *
  * Gate: ownership + status='submitted'
  *
- * Body (all fields optional):
+ * Body (PatchReimbursementRequest, all fields optional):
  * {
  *   amountCents?: number;
  *   description?: string;
- *   receiptStorageKey?: string;
  *   beneficiaryCause?: string | null;
+ *   receiptStorageKeys?: string[];  // REPLACES the whole set (1 to 20); the legacy single
+ *                                   // receiptStorageKey is accepted for one release as a one-element list
  * }
+ * A PATCH carrying receipt keys runs in one transaction that locks the request row first
+ * (so it serialises against pay), replaces the set, applies the other fields and bumps
+ * updated_at; every key must exist in storage. A PATCH without keys is the plain
+ * status-conditioned UPDATE. A PATCH that would leave zero receipts is 400.
  *
  * Response 200: { id }
  * Response 404: not found / not owned
@@ -32,7 +37,7 @@
  * DELETE /api/members/reimbursements/[id]
  *
  * Withdraws (hard-deletes) a submitted-status reimbursement.
- * Note: receipt blob is NOT cleaned up (orphan blobs are accepted in inc2; see Phase 3 edge cases).
+ * Receipt rows cascade with the request; receipt bytes are NOT deleted (accepted orphans, B-230).
  *
  * Gate: ownership + status='submitted'
  *
@@ -47,7 +52,12 @@ import { db } from "@/lib/db";
 import { ledgerReimbursements } from "@/lib/db/schema";
 import { eq, and } from "drizzle-orm";
 import { getReimbursement } from "@/lib/ledger-queries";
-import { RECEIPT_KEY_REGEX } from "@/lib/receipt-storage";
+import { getReceiptStorage } from "@/lib/receipt-storage";
+import { parseReceiptKeysInput } from "@/lib/reimbursement-receipt-input";
+import {
+  listReceiptsForRequest,
+  replaceReimbursementReceipts,
+} from "@/lib/ledger-reimbursement-receipts";
 
 const AMOUNT_MAX = 1_000_000;
 const DESC_MAX_LEN = 1000;
@@ -87,9 +97,11 @@ export async function GET(
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
 
-    // Strip receiptStorageKey
-    const { receiptStorageKey: _k, ...safe } = reimb;
-    return NextResponse.json({ reimbursement: safe });
+    // The row type carries no storage key; receipts are id/name/order/availability only.
+    const receipts = await listReceiptsForRequest(db, id);
+    return NextResponse.json({
+      reimbursement: { ...reimb, receipts, receiptCount: receipts.length },
+    });
   } catch (error) {
     console.error("Error fetching member reimbursement:", error);
     return NextResponse.json({ error: "Failed to fetch reimbursement" }, { status: 500 });
@@ -129,7 +141,6 @@ export async function PATCH(
     type UpdatePayload = Partial<{
       amountCents: number;
       description: string;
-      receiptStorageKey: string;
       beneficiaryCause: string | null;
       updatedAt: Date;
     }>;
@@ -153,19 +164,44 @@ export async function PATCH(
       update.description = body.description.trim().slice(0, DESC_MAX_LEN);
     }
 
-    if (body.receiptStorageKey !== undefined) {
-      const rawKey = body.receiptStorageKey;
-      if (!rawKey || typeof rawKey !== "string" || !RECEIPT_KEY_REGEX.test(rawKey)) {
-        return NextResponse.json({ error: "receiptStorageKey format is invalid" }, { status: 400 });
+    const parsedKeys = parseReceiptKeysInput(body, { required: false });
+    if (!parsedKeys.ok) {
+      return NextResponse.json({ error: parsedKeys.error }, { status: 400 });
+    }
+    const keys = parsedKeys.keys;
+    if (keys) {
+      // Typo / never-uploaded guard (not a security boundary). Old bytes are never
+      // deleted: orphans are accepted (B-230).
+      const present = await getReceiptStorage().existingKeys(keys);
+      if (keys.some((k) => !present.has(k))) {
+        return NextResponse.json(
+          { error: "One of your receipts did not finish uploading. Remove it and attach the file again." },
+          { status: 400 },
+        );
       }
-      // Old key is not deleted — orphan blob accepted in inc2 (Phase 3 edge cases)
-      update.receiptStorageKey = rawKey;
     }
 
     if (body.beneficiaryCause !== undefined) {
       const raw = body.beneficiaryCause;
       update.beneficiaryCause =
         raw === null ? null : typeof raw === "string" ? raw.trim().slice(0, CAUSE_MAX_LEN) || null : null;
+    }
+
+    if (keys) {
+      // Receipt-set replace (D7): lock the request row, replace the set and apply
+      // the other fields in one transaction; bumps updated_at.
+      const { updatedAt: _u, ...parentSet } = update;
+      const result = await replaceReimbursementReceipts(db, { id, keys, parentSet });
+      if (!result.ok) {
+        if (result.reason === "not_found") {
+          return NextResponse.json({ error: "Not found" }, { status: 404 });
+        }
+        return NextResponse.json(
+          { error: "This request was already processed and can no longer be changed" },
+          { status: 409 },
+        );
+      }
+      return NextResponse.json({ id });
     }
 
     // Status-conditioned: a member edit that interleaves with a pay must not
@@ -239,7 +275,7 @@ export async function DELETE(
       );
     }
 
-    // Note: receipt blob is NOT deleted — orphan cleanup is deferred to inc3.
+    // Note: receipt rows cascade; receipt bytes are NOT deleted (accepted orphans, B-230).
     return NextResponse.json({ deleted: 1 });
   } catch (error) {
     console.error("Error withdrawing member reimbursement:", error);

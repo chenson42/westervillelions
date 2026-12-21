@@ -14,7 +14,7 @@
 
 import { db } from "@/lib/db";
 import { ledgerReceiptFiles } from "@/lib/db/schema";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { ReceiptStorage } from "./index";
 
 export class DatabaseReceiptStorage implements ReceiptStorage {
@@ -50,6 +50,20 @@ export class DatabaseReceiptStorage implements ReceiptStorage {
     const row = rows[0];
     if (!row) return null;
     return { bytes: row.bytes, contentType: row.contentType };
+  }
+
+  /**
+   * Which of the given keys have stored bytes. Selects the `key` column ONLY:
+   * never `bytes` (up to 10 MB each) and never `read()` as a probe (R4).
+   */
+  async existingKeys(keys: readonly string[]): Promise<Set<string>> {
+    const unique = [...new Set(keys)];
+    if (unique.length === 0) return new Set();
+    const rows = await db
+      .select({ key: ledgerReceiptFiles.key })
+      .from(ledgerReceiptFiles)
+      .where(inArray(ledgerReceiptFiles.key, unique));
+    return new Set(rows.map((r) => r.key));
   }
 
   async delete(key: string): Promise<void> {

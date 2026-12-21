@@ -1,16 +1,19 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { computeResizeDimensions, RECEIPT_IMAGE_JPEG_QUALITY } from "@/lib/image-resize";
 import {
-  classifyHeicDecodeFailure,
-  decodeHeicFileToJpegBlob,
-  getHeicDecodeFailureMessage,
-} from "@/lib/heic-decode";
-
-const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB — same cap as the upload route enforces
+  RECEIPT_MAX_FILE_BYTES,
+  ReceiptPrepareError,
+  isAbortError,
+  prepareReceiptFile,
+  uploadReceipt,
+} from "@/lib/receipt-upload-client";
 
 interface ReceiptFileInputProps {
+  /** Upload route for the picked file. Required so a consumer can never post to another surface's route by accident. */
+  uploadUrl: string;
+  /** Phone camera hint. Unset by default; the transaction form passes "environment". */
+  capture?: "environment" | "user";
   /** Called once a file has been resized (if applicable) and uploaded successfully. */
   onUploaded: (result: { key: string; displayName: string }) => void;
   /** Optional "back out of replace mode" affordance — rendered as a small link below the input. */
@@ -24,74 +27,6 @@ interface ReceiptFileInputProps {
 // and the post-WASM resize — none of that is network upload yet. "uploading"
 // starts only once the fetch to the upload route actually begins.
 type Status = "idle" | "preparing" | "uploading" | "error";
-
-function isImageFile(file: File): boolean {
-  return (
-    file.type.startsWith("image/") || /\.(jpe?g|png|heic|heif)$/i.test(file.name)
-  );
-}
-
-/**
- * HEIC/HEIF detection (see docs/work-log/2026-07-21-receipt-heic-support.md).
- * Browsers that can't decode HEIC also tend not to report a MIME type for it
- * (`file.type` is `""`), so this checks both the type Safari does report
- * (`image/heic` / `image/heif`) and the file extension.
- *
- * This distinction matters because a decode failure for a HEIC file must
- * *not* fall back to uploading the original bytes the way other image decode
- * failures do — the server's magic-bytes check only allows PDF/JPEG/PNG, so
- * raw HEIC bytes would 400 with a confusing generic error. Instead, a native
- * decode failure on a HEIC file gets one more attempt via the WASM decoder
- * in @/lib/heic-decode (any browser, not just Chrome/Firefox — see
- * handleChange); only if that also fails does the admin see an error.
- */
-function isHeicFile(file: File): boolean {
-  return (
-    file.type === "image/heic" ||
-    file.type === "image/heif" ||
-    /\.(heic|heif)$/i.test(file.name)
-  );
-}
-
-/**
- * Resizes an image file client-side per the Phase 3 downscale spec (longest
- * edge 1600px, JPEG quality 0.82, PNG/HEIC converted to JPEG). Pure dimension
- * math lives in src/lib/image-resize.ts; this is the thin canvas glue around
- * it.
- *
- * Decoding uses `createImageBitmap`, which Safari (macOS + iOS) can satisfy
- * natively for HEIC/HEIF source files via the OS's image decoders; Chrome and
- * Firefox cannot decode HEIC and will reject the promise.
- *
- * If decoding/resizing fails for any reason, the caller falls back to
- * uploading the original file — resize is a UX nicety, never a trust
- * boundary, and it must never block an upload the way missing server-side
- * validation would. The one exception is HEIC: see the `isHeicFile` branch in
- * `handleChange`, which intercepts a HEIC decode failure before it reaches
- * this fallback.
- */
-async function resizeImage(file: File): Promise<{ blob: Blob; name: string }> {
-  const bitmap = await createImageBitmap(file);
-  try {
-    const { width, height } = computeResizeDimensions(bitmap.width, bitmap.height);
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas is not supported in this browser.");
-    ctx.drawImage(bitmap, 0, 0, width, height);
-
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", RECEIPT_IMAGE_JPEG_QUALITY),
-    );
-    if (!blob) throw new Error("Could not process the image.");
-
-    const baseName = file.name.replace(/\.[^./\\]+$/, "") || "receipt";
-    return { blob, name: `${baseName}.jpg` };
-  } finally {
-    bitmap.close();
-  }
-}
 
 /**
  * File picker for attaching a receipt to an expense transaction.
@@ -110,6 +45,8 @@ async function resizeImage(file: File): Promise<{ blob: Blob; name: string }> {
  * authoritative regardless of what happens here.
  */
 export default function ReceiptFileInput({
+  uploadUrl,
+  capture,
   onUploaded,
   onCancel,
   disabled,
@@ -123,7 +60,7 @@ export default function ReceiptFileInput({
     const file = e.target.files?.[0] ?? null;
     if (!file) return;
 
-    if (file.size > MAX_FILE_SIZE_BYTES) {
+    if (file.size > RECEIPT_MAX_FILE_BYTES) {
       setStatus("error");
       setError("File must be 10 MB or smaller.");
       if (inputRef.current) inputRef.current.value = "";
@@ -134,62 +71,25 @@ export default function ReceiptFileInput({
     setError(null);
 
     try {
-      let uploadBlob: Blob = file;
-      let displayName = file.name || "receipt";
-
-      if (isImageFile(file)) {
-        try {
-          const resized = await resizeImage(file);
-          uploadBlob = resized.blob;
-          displayName = resized.name;
-        } catch {
-          if (isHeicFile(file)) {
-            // Native decode failed on a HEIC file — try the WASM decoder
-            // before giving up, regardless of browser (this also covers the
-            // rare case of Safari itself failing on an unusual HEIC
-            // variant). Unlike other image decode failures, HEIC must not
-            // fall through to a raw-bytes upload — the server's magic-bytes
-            // check only allows PDF/JPEG/PNG and would 400 with a confusing
-            // error.
-            try {
-              const jpegBlob = await decodeHeicFileToJpegBlob(file);
-              const jpegAsFile = new File([jpegBlob], file.name, { type: "image/jpeg" });
-              const resized = await resizeImage(jpegAsFile); // existing path, now succeeds — it's a JPEG
-              uploadBlob = resized.blob;
-              displayName = resized.name;
-            } catch (wasmErr) {
-              setStatus("error");
-              setError(getHeicDecodeFailureMessage(classifyHeicDecodeFailure(wasmErr)));
-              return;
-            }
-          } else {
-            // Fall back to the original file — resize is a nicety, not a
-            // trust boundary, and a decode failure must not block the upload.
-            uploadBlob = file;
-            displayName = file.name || "receipt";
-          }
-        }
+      let prepared;
+      try {
+        prepared = await prepareReceiptFile(file);
+      } catch (prepErr) {
+        setStatus("error");
+        setError(
+          prepErr instanceof ReceiptPrepareError
+            ? prepErr.message
+            : "Could not prepare the photo. Try a different file.",
+        );
+        return;
       }
 
       setStatus("uploading");
-
-      const formData = new FormData();
-      formData.append("file", uploadBlob, displayName);
-
-      const res = await fetch("/api/admin/ledger/transactions/upload", {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || "Failed to upload receipt.");
-      }
-
-      const data = await res.json();
+      const { key } = await uploadReceipt(uploadUrl, prepared.blob, prepared.displayName);
       setStatus("idle");
-      onUploaded({ key: data.key as string, displayName });
+      onUploaded({ key, displayName: prepared.displayName });
     } catch (err) {
+      if (isAbortError(err)) return;
       setStatus("error");
       setError(
         err instanceof Error
@@ -211,7 +111,7 @@ export default function ReceiptFileInput({
         ref={inputRef}
         type="file"
         accept=".pdf,.jpg,.jpeg,.png,.heic,.heif"
-        capture="environment"
+        capture={capture}
         onChange={handleChange}
         disabled={disabled || status === "preparing" || status === "uploading"}
         className="block w-full text-sm text-gray-700 file:mr-4 file:rounded-lg file:border-0 file:bg-lions-blue file:px-4 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-lions-blue-dark file:transition disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-lions-blue rounded-lg"
@@ -222,7 +122,7 @@ export default function ReceiptFileInput({
           ? "Preparing photo…"
           : status === "uploading"
           ? "Uploading receipt…"
-          : "PDF, JPEG, PNG, or HEIC, up to 10 MB. Photos are resized automatically."}
+          : "PDF, JPEG, PNG, or HEIC. Photos are shrunk automatically; a PDF must be under 4 MB."}
       </p>
       {status === "error" && error && (
         <p className="mt-1 text-xs text-red-600" role="alert">

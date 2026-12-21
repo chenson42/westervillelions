@@ -1,6 +1,6 @@
 {
   "name": "westerville-lions",
-  "version": "1.106.4",
+  "version": "1.107.0",
   "private": true,
   "engines": {
     "node": ">=20.9.0"

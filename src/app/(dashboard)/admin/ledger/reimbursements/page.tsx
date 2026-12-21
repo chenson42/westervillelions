@@ -13,6 +13,8 @@ import {
   getBankAccounts,
 } from "@/lib/ledger-queries";
 import { RejectReimbursementDialog } from "@/components/admin/ledger/reject-dialog";
+import ReceiptsDialog from "@/components/admin/ledger/receipts-dialog";
+import { receiptCellKind } from "@/lib/reimbursement-receipts";
 import PayReimbursementDialog from "@/components/admin/ledger/pay-reimbursement-dialog";
 import AddBankAccountButton from "@/components/admin/ledger/add-bank-account-button";
 import {
@@ -72,6 +74,44 @@ function StatusBadge({ status }: { status: string }) {
     <span className={`inline-flex items-center rounded-lg px-2.5 py-0.5 text-xs font-semibold ${cls}`}>
       {label}
     </span>
+  );
+}
+
+const RECEIPT_LINK_CLASS =
+  "inline-flex min-h-[44px] items-center gap-1 text-xs font-medium text-lions-blue hover:text-lions-blue-dark transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded";
+
+function ReceiptCell({
+  id,
+  receipts,
+  memberName,
+}: {
+  id: string;
+  receipts: ReimbursementAdminRow["receipts"];
+  memberName: string;
+}) {
+  const kind = receiptCellKind(receipts);
+  const base = `/api/admin/ledger/reimbursements/${id}`;
+  if (kind === "none") return <span className="text-xs text-gray-400">No receipt</span>;
+  if (kind === "single") {
+    if (!receipts[0].available) {
+      return <span className="text-xs text-gray-500">File not found</span>;
+    }
+    return (
+      <a href={`${base}/receipt`} target="_blank" rel="noopener noreferrer" className={RECEIPT_LINK_CLASS}>
+        <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.964-7.178z" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+        View
+      </a>
+    );
+  }
+  return (
+    <ReceiptsDialog title={`Receipts from ${memberName}`} base={base} receipts={receipts}>
+      <button type="button" className={RECEIPT_LINK_CLASS}>
+        Receipts ({receipts.length})
+      </button>
+    </ReceiptsDialog>
   );
 }
 
@@ -340,18 +380,7 @@ export default async function AdminLedgerReimbursementsPage({
                         </>
                       )}
                       <td className="whitespace-nowrap px-4 py-3">
-                        <a
-                          href={`/api/admin/ledger/reimbursements/${r.id}/receipt`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-lions-blue hover:text-lions-blue-dark transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded"
-                        >
-                          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor" aria-hidden="true">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.964-7.178z" />
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                          </svg>
-                          View
-                        </a>
+                        <ReceiptCell id={r.id} receipts={r.receipts} memberName={memberName} />
                       </td>
                       <td className="whitespace-nowrap px-4 py-3">
                         <div className="flex items-center gap-2 justify-end">
@@ -374,6 +403,7 @@ export default async function AdminLedgerReimbursementsPage({
                                   memberName={memberName}
                                   amount={amountStr}
                                   amountCents={r.amountCents}
+                                  receiptCount={r.receiptCount}
                                   updatedAt={r.updatedAt.toISOString()}
                                   funds={allFunds}
                                   categories={allCategories}

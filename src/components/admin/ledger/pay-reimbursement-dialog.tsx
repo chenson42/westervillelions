@@ -9,6 +9,7 @@ import type { LedgerFund, LedgerCategory, LedgerBankAccount } from "@/lib/db/sch
 import type { BudgetLineOption } from "@/lib/ledger-queries";
 import BudgetLinePicker from "./budget-line-picker";
 import { boardNoticeToast, type BoardNoticeResult } from "@/lib/ledger-board-notice";
+import { receiptCountLabel } from "@/lib/reimbursement-receipts";
 import { getFiscalYear } from "@/lib/fiscal-year";
 import {
   REIMBURSEMENT_PAYMENT_METHODS,
@@ -34,6 +35,8 @@ interface PayReimbursementDialogProps {
   /** Amount in cents exactly as the page rendered it. Echoed back so the
    *  server can detect a member edit made while this dialog was open. */
   amountCents: number;
+  /** How many receipts the request carries, so the treasurer knows what they are paying against. */
+  receiptCount: number;
   /** The row's updatedAt (ISO string) as the page rendered it. Same purpose. */
   updatedAt: string;
   funds: LedgerFund[];
@@ -66,6 +69,7 @@ export default function PayReimbursementDialog({
   memberName,
   amount,
   amountCents,
+  receiptCount,
   updatedAt,
   funds,
   categories,
@@ -216,6 +220,9 @@ export default function PayReimbursementDialog({
             {memberName} — {amount}. Choose the fund, category and bank account and confirm payment. This posts
             the expense to the ledger right away; there is no further approval step.
           </Dialog.Description>
+          <p className="mt-2 text-sm font-medium text-gray-700" data-testid="pay-receipt-count">
+            {receiptCountLabel(receiptCount)}
+          </p>
 
           <div className="mt-4 space-y-4">
             {/* Fund picker — required; treasurer assigns (R-3) */}

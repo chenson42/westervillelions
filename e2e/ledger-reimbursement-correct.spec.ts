@@ -10,6 +10,7 @@ import {
   ledgerFunds,
   ledgerReconciliationMatches,
   ledgerReconciliationSessions,
+  ledgerReimbursementReceipts,
   ledgerReimbursements,
   ledgerTransactions,
   members,
@@ -170,18 +171,26 @@ async function seedPaidReimbursement(args: {
       recordedByUserId: ids.adminUserId,
     })
     .returning({ id: ledgerTransactions.id });
-  await db.insert(ledgerReimbursements).values({
-    submittedByMemberId: ids.memberId,
-    submittedByUserId: ids.memberUserId,
-    amountCents: args.cents,
-    description: args.party,
-    receiptStorageKey: "e2e-qa-reimb-correct/placeholder",
-    fundId: ids.fundId,
-    status: "paid",
-    reviewedByUserId: ids.adminUserId,
-    reviewedAt: new Date(),
-    paidAt: new Date(),
-    ledgerTransactionId: txn.id,
+  // DECISION-132: a request's receipts live in the child table (the legacy column is unread).
+  const [reimb] = await db
+    .insert(ledgerReimbursements)
+    .values({
+      submittedByMemberId: ids.memberId,
+      submittedByUserId: ids.memberUserId,
+      amountCents: args.cents,
+      description: args.party,
+      fundId: ids.fundId,
+      status: "paid",
+      reviewedByUserId: ids.adminUserId,
+      reviewedAt: new Date(),
+      paidAt: new Date(),
+      ledgerTransactionId: txn.id,
+    })
+    .returning({ id: ledgerReimbursements.id });
+  await db.insert(ledgerReimbursementReceipts).values({
+    reimbursementId: reimb.id,
+    storageKey: "e2e-qa-reimb-correct/placeholder",
+    sortOrder: 0,
   });
   return txn.id;
 }

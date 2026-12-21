@@ -1646,8 +1646,11 @@ export const ledgerReimbursements = pgTable(
     amountCents: integer("amount_cents").notNull(),          // always positive; validated > 0 at app layer
     description: text("description").notNull(),              // max 1000 chars at app layer
     beneficiaryCause: text("beneficiary_cause"),             // optional cause tag (member-supplied)
+    // @deprecated DECISION-132 (B-229 drops it): receipts now live in ledger_reimbursement_receipts.
+    // Kept nullable for one release as a dual-written compatibility copy of the FIRST receipt key
+    // (rollback safety, zero-rows read fallback). Read it only through ledger-reimbursement-receipts.ts.
     // Opaque storage key (DECISION-020); not a URL. Pattern: receipts/<uuid>/<filename>
-    receiptStorageKey: text("receipt_storage_key").notNull(),
+    receiptStorageKey: text("receipt_storage_key"),
     // Treasurer assigns the fund at pay time (R-3); null until then
     fundId: uuid("fund_id")
       .references(() => ledgerFunds.id, { onDelete: "set null" }),
@@ -1675,6 +1678,33 @@ export const ledgerReimbursements = pgTable(
 
 export type LedgerReimbursement = typeof ledgerReimbursements.$inferSelect;
 export type NewLedgerReimbursement = typeof ledgerReimbursements.$inferInsert;
+
+// Receipts of a reimbursement request (DECISION-132): 1 to 20 per request, owned by the request
+// (the paid ledger transaction copies none). storage_key is opaque and deliberately has no CHECK,
+// no FK to ledger_receipt_files and no global unique. Read/written only by
+// src/lib/ledger-reimbursement-receipts.ts.
+export const ledgerReimbursementReceipts = pgTable(
+  "ledger_reimbursement_receipts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    reimbursementId: uuid("reimbursement_id").notNull(),
+    storageKey: text("storage_key").notNull(),
+    sortOrder: integer("sort_order").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("ux_ledger_reimb_receipts_reimb_key").on(t.reimbursementId, t.storageKey),
+    // Explicit short name (drizzle's default would be 74 chars, truncated at 63; B-165 class).
+    foreignKey({
+      columns: [t.reimbursementId],
+      foreignColumns: [ledgerReimbursements.id],
+      name: "ledger_reimb_receipts_reimbursement_fk",
+    }).onDelete("cascade"),
+  ],
+);
+
+export type LedgerReimbursementReceipt = typeof ledgerReimbursementReceipts.$inferSelect;
+export type NewLedgerReimbursementReceipt = typeof ledgerReimbursementReceipts.$inferInsert;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // The Ledger — Increment 3: Compliance

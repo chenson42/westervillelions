@@ -18,12 +18,17 @@ const h = vi.hoisted(() => ({
   updateResults: [] as unknown[][],
   insertResult: [{ id: "txn-1" }] as unknown[],
   transaction: vi.fn(),
+  /** Shared call-order log across the mocked reader module and the route's own reads. */
+  order: [] as string[],
+  fingerprints: [] as string[],
+  lock: { id: "r-1", status: "submitted" } as { id: string; status: string } | null,
 }));
 
 vi.mock("@/lib/db", () => {
   const makeUpdate = () => ({
     set: (set: Record<string, unknown>) => ({
       where: (where: unknown) => {
+        h.order.push("update");
         h.updates.push({ set, where });
         return { returning: async () => h.updateResults.shift() ?? [{ id: "r-1" }] };
       },
@@ -32,6 +37,7 @@ vi.mock("@/lib/db", () => {
   const tx = {
     insert: () => ({
       values: (v: Record<string, unknown>) => {
+        h.order.push("insert");
         h.inserts.push(v);
         return { returning: async () => h.insertResult };
       },
@@ -59,6 +65,11 @@ vi.mock("@/lib/ledger-queries", () => ({
   getBudgetLineForLinkValidation: vi.fn(),
   getSettings: vi.fn(),
 }));
+vi.mock("@/lib/ledger-reimbursement-receipts", () => ({
+  getReceiptFingerprint: vi.fn(),
+  lockReimbursementRow: vi.fn(),
+  listReceiptsForRequest: vi.fn(),
+}));
 vi.mock("@/lib/ledger-large-payment-notice", () => ({ notifyBoardOfLargePayment: vi.fn() }));
 vi.mock("@/lib/email", () => ({ sendEmail: vi.fn() }));
 vi.mock("@/lib/board-positions", () => ({ resolveTreasurer: vi.fn() }));
@@ -68,7 +79,7 @@ vi.mock("@/lib/email-compose", () => ({
   getAppUrl: () => "https://app.example.com",
 }));
 
-import { PATCH } from "./route";
+import { GET, PATCH } from "./route";
 import { auth } from "@/lib/auth";
 import { hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
@@ -78,6 +89,11 @@ import {
   getBudgetLineForLinkValidation,
   getSettings,
 } from "@/lib/ledger-queries";
+import {
+  getReceiptFingerprint,
+  listReceiptsForRequest,
+  lockReimbursementRow,
+} from "@/lib/ledger-reimbursement-receipts";
 import { notifyBoardOfLargePayment } from "@/lib/ledger-large-payment-notice";
 import { sendEmail } from "@/lib/email";
 import { resolveTreasurer } from "@/lib/board-positions";
@@ -92,7 +108,6 @@ function reimbRow(over: Record<string, unknown> = {}) {
     amountCents: 4500,
     description: "Supplies",
     beneficiaryCause: null,
-    receiptStorageKey: "receipts/abc/r.pdf",
     fundId: null,
     status: "submitted",
     reviewedByUserId: null,
@@ -151,12 +166,30 @@ beforeEach(() => {
   h.updateResults.length = 0;
   h.insertResult = [{ id: "txn-1" }];
   h.transaction.mockReset();
+  h.order.length = 0;
+  h.fingerprints.length = 0;
+  h.lock = { id: "r-1", status: "submitted" };
+  vi.mocked(getReceiptFingerprint).mockReset();
+  vi.mocked(getReceiptFingerprint).mockImplementation(async () => {
+    h.order.push("fingerprint");
+    return h.fingerprints.shift() ?? "fp-1";
+  });
+  vi.mocked(lockReimbursementRow).mockReset();
+  vi.mocked(lockReimbursementRow).mockImplementation(async () => {
+    h.order.push("lock");
+    return h.lock;
+  });
+  vi.mocked(listReceiptsForRequest).mockReset();
+  vi.mocked(listReceiptsForRequest).mockResolvedValue([]);
   vi.mocked(auth).mockResolvedValue({
     user: { id: "u-pay", memberId: "m-pay", email: "pay@example.com" },
   } as never);
   vi.mocked(hasFeature).mockResolvedValue(true);
   vi.mocked(getReimbursementWithMember).mockReset();
-  vi.mocked(getReimbursementWithMember).mockResolvedValue(reimbRow() as never);
+  vi.mocked(getReimbursementWithMember).mockImplementation(async () => {
+    h.order.push("row");
+    return reimbRow() as never;
+  });
   vi.mocked(getUserEmail).mockReset();
   vi.mocked(getUserEmail).mockResolvedValue("pat@example.com");
   vi.mocked(getBudgetLineForLinkValidation).mockReset();
@@ -309,8 +342,10 @@ describe("pay", () => {
     const q = dialect.sqlToQuery(h.updates[0].where as never);
     expect(q.sql).toContain('"status" in');
     expect(q.params).toEqual(
-      expect.arrayContaining(["submitted", "approved", 4500, "Supplies", "receipts/abc/r.pdf"]),
+      expect.arrayContaining(["submitted", "approved", 4500, "Supplies"]),
     );
+    // DECISION-132: the receipt key pin is gone (the receipt SET is pinned by the fingerprint).
+    expect(q.sql).not.toContain("receipt_storage_key");
     expect(q.sql).toContain('"beneficiary_cause" is null');
     expect(q.sql).not.toContain("updated_at");
   });
@@ -595,5 +630,71 @@ describe("pay captures the bank account and check number (T37, B-108 / DECISION-
     const res = await PATCH(req(payBody({ paymentDate: "2026-02-31" })), ctx);
     expect(res.status).toBe(400);
     expect(h.transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("pay: receipt-set guard (DECISION-132, R7 / D1)", () => {
+  it("a receipt-set change between the handler read and the in-transaction read is 409 with the stale message and inserts no transaction row", async () => {
+    queueFundAndCategory();
+    h.fingerprints.push("fp-at-read", "fp-changed-in-tx");
+    const res = await PATCH(req(payBody()), ctx);
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe(
+      "This request was edited after you opened it. Reload and review it again.",
+    );
+    expect(h.inserts).toHaveLength(0);
+    expect(h.updates).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("reads the fingerprint BEFORE the reimbursement row, and in the transaction runs lock, fingerprint, insert, update in that order", async () => {
+    queueFundAndCategory();
+    const res = await PATCH(req(payBody()), ctx);
+    expect(res.status).toBe(200);
+    expect(h.order).toEqual(["fingerprint", "row", "lock", "fingerprint", "insert", "update"]);
+  });
+
+  it("matching fingerprints proceed and the pinned UPDATE no longer contains receipt_storage_key", async () => {
+    queueFundAndCategory();
+    h.fingerprints.push("same", "same");
+    const res = await PATCH(req(payBody()), ctx);
+    expect(res.status).toBe(200);
+    const q = dialect.sqlToQuery(h.updates[0].where as never);
+    expect(q.sql).not.toContain("receipt_storage_key");
+  });
+
+  it("the lock returning no row rolls back with 409 and inserts nothing", async () => {
+    queueFundAndCategory();
+    h.lock = null;
+    const res = await PATCH(req(payBody()), ctx);
+    expect(res.status).toBe(409);
+    expect(h.inserts).toHaveLength(0);
+  });
+
+  it("reject does not read the fingerprint", async () => {
+    const res = await PATCH(req({ action: "reject", reason: "no" }), ctx);
+    expect(res.status).toBe(200);
+    expect(getReceiptFingerprint).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET detail", () => {
+  it("returns receipts (from listReceiptsForRequest) and receiptCount, and never a key", async () => {
+    vi.mocked(listReceiptsForRequest).mockResolvedValue([
+      { id: "rc-1", displayName: "a.pdf", sortOrder: 0, available: true },
+      { id: "rc-2", displayName: "b.pdf", sortOrder: 1, available: false },
+    ]);
+    const res = await GET({} as NextRequest, ctx);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.reimbursement.receiptCount).toBe(2);
+    expect(body.reimbursement.receipts).toHaveLength(2);
+    expect(JSON.stringify(body)).not.toContain("receiptStorageKey");
+    expect(JSON.stringify(body)).not.toContain("receipts/");
+  });
+
+  it("404 for a missing row", async () => {
+    vi.mocked(getReimbursementWithMember).mockResolvedValue(null);
+    expect((await GET({} as NextRequest, ctx)).status).toBe(404);
   });
 });

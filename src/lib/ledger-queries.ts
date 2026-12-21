@@ -52,6 +52,8 @@ import {
   listPaidReimbursementTransactionIds,
   paidReimbursementExists,
 } from "@/lib/ledger-reimbursement-link";
+import { listReceiptsForRequests } from "@/lib/ledger-reimbursement-receipts";
+import type { ReceiptRef, WithReceipts } from "@/lib/reimbursement-receipts";
 import { listSweepBadges, sweptSourceHasSentReceipt } from "@/lib/ledger-sweep-link";
 import { getFiscalYear, currentFiscalYear, fiscalYearLabel, fyBounds } from "@/lib/fiscal-year";
 import { formatTimestamp } from "@/lib/format-date";
@@ -3631,7 +3633,36 @@ export async function listLedgerFiscalYears(entityId: string): Promise<number[]>
 // Reimbursement queries — inc2
 // ---------------------------------------------------------------------------
 
-export type ReimbursementWithMember = LedgerReimbursement & {
+/**
+ * A reimbursement row WITHOUT the deprecated legacy `receiptStorageKey`
+ * (DECISION-132, D4): the type no longer carries it, so a key can never reach a
+ * Server Component prop, a route handler or a JSON response by accident. The
+ * receipts of a request come from src/lib/ledger-reimbursement-receipts.ts only.
+ */
+export type ReimbursementRow = Omit<LedgerReimbursement, "receiptStorageKey">;
+
+/** Explicit column list shared by every whole-row reimbursement query (omits the legacy key). */
+const reimbursementColumns = {
+  id: ledgerReimbursements.id,
+  submittedByMemberId: ledgerReimbursements.submittedByMemberId,
+  submittedByUserId: ledgerReimbursements.submittedByUserId,
+  amountCents: ledgerReimbursements.amountCents,
+  description: ledgerReimbursements.description,
+  beneficiaryCause: ledgerReimbursements.beneficiaryCause,
+  fundId: ledgerReimbursements.fundId,
+  status: ledgerReimbursements.status,
+  reviewedByUserId: ledgerReimbursements.reviewedByUserId,
+  reviewedAt: ledgerReimbursements.reviewedAt,
+  boardMinute: ledgerReimbursements.boardMinute,
+  rejectionReason: ledgerReimbursements.rejectionReason,
+  paidAt: ledgerReimbursements.paidAt,
+  ledgerTransactionId: ledgerReimbursements.ledgerTransactionId,
+  submittedAt: ledgerReimbursements.submittedAt,
+  createdAt: ledgerReimbursements.createdAt,
+  updatedAt: ledgerReimbursements.updatedAt,
+};
+
+export type ReimbursementWithMember = ReimbursementRow & {
   memberFirstName: string;
   memberLastName: string;
   memberEmail: string;
@@ -3642,7 +3673,7 @@ export type ReimbursementWithMember = LedgerReimbursement & {
  * transaction's recordedByUserId (always the payer, legacy and new rows alike),
  * never reviewedByUserId (which for legacy rows is the board approver).
  */
-export type ReimbursementAdminRow = ReimbursementWithMember & {
+export type ReimbursementAdminRow = WithReceipts<ReimbursementWithMember> & {
   paidByName: string | null;
   fundName: string | null;
   /**
@@ -3667,12 +3698,19 @@ export type ReimbursementAdminRow = ReimbursementWithMember & {
  */
 export async function listReimbursementsForMember(
   memberId: string,
-): Promise<LedgerReimbursement[]> {
-  return db
-    .select()
+): Promise<WithReceipts<ReimbursementRow>[]> {
+  const rows = await db
+    .select(reimbursementColumns)
     .from(ledgerReimbursements)
     .where(eq(ledgerReimbursements.submittedByMemberId, memberId))
     .orderBy(desc(ledgerReimbursements.submittedAt));
+  const receipts = await listReceiptsForRequests(db, rows.map((r) => r.id));
+  return rows.map((r) => withReceipts(r, receipts.get(r.id) ?? []));
+}
+
+/** Attach a request's receipts (and their count) to a row. */
+function withReceipts<T>(row: T, receipts: ReceiptRef[]): WithReceipts<T> {
+  return { ...row, receipts, receiptCount: receipts.length };
 }
 
 /**
@@ -3726,24 +3764,7 @@ export async function listReimbursementsForAdmin(opts: {
   // Fetch with member, payer and fund joins
   const rows = await db
     .select({
-      id: ledgerReimbursements.id,
-      submittedByMemberId: ledgerReimbursements.submittedByMemberId,
-      submittedByUserId: ledgerReimbursements.submittedByUserId,
-      amountCents: ledgerReimbursements.amountCents,
-      description: ledgerReimbursements.description,
-      beneficiaryCause: ledgerReimbursements.beneficiaryCause,
-      receiptStorageKey: ledgerReimbursements.receiptStorageKey,
-      fundId: ledgerReimbursements.fundId,
-      status: ledgerReimbursements.status,
-      reviewedByUserId: ledgerReimbursements.reviewedByUserId,
-      reviewedAt: ledgerReimbursements.reviewedAt,
-      boardMinute: ledgerReimbursements.boardMinute,
-      rejectionReason: ledgerReimbursements.rejectionReason,
-      paidAt: ledgerReimbursements.paidAt,
-      ledgerTransactionId: ledgerReimbursements.ledgerTransactionId,
-      submittedAt: ledgerReimbursements.submittedAt,
-      createdAt: ledgerReimbursements.createdAt,
-      updatedAt: ledgerReimbursements.updatedAt,
+      ...reimbursementColumns,
       memberFirstName: members.firstName,
       memberLastName: members.lastName,
       memberEmail: members.email,
@@ -3767,6 +3788,9 @@ export async function listReimbursementsForAdmin(opts: {
     .limit(limit)
     .offset(offset);
 
+  // One batch read of every receipt on the page (no N+1).
+  const receiptsById = await listReceiptsForRequests(db, rows.map((r) => r.id));
+
   const reimbursements: ReimbursementAdminRow[] = rows.map((r) => {
     const {
       txnId,
@@ -3777,8 +3801,11 @@ export async function listReimbursementsForAdmin(opts: {
       txnReconciledSessionId,
       ...rest
     } = r;
+    const receipts = receiptsById.get(rest.id) ?? [];
     return {
       ...rest,
+      receipts,
+      receiptCount: receipts.length,
       paidTransaction: txnId
         ? {
             id: txnId,
@@ -3798,9 +3825,9 @@ export async function listReimbursementsForAdmin(opts: {
  * Returns a single reimbursement by id.
  * Does NOT enforce ownership — caller must verify.
  */
-export async function getReimbursement(id: string): Promise<LedgerReimbursement | null> {
+export async function getReimbursement(id: string): Promise<ReimbursementRow | null> {
   const rows = await db
-    .select()
+    .select(reimbursementColumns)
     .from(ledgerReimbursements)
     .where(eq(ledgerReimbursements.id, id))
     .limit(1);
@@ -3815,24 +3842,7 @@ export async function getReimbursementWithMember(
 ): Promise<ReimbursementWithMember | null> {
   const rows = await db
     .select({
-      id: ledgerReimbursements.id,
-      submittedByMemberId: ledgerReimbursements.submittedByMemberId,
-      submittedByUserId: ledgerReimbursements.submittedByUserId,
-      amountCents: ledgerReimbursements.amountCents,
-      description: ledgerReimbursements.description,
-      beneficiaryCause: ledgerReimbursements.beneficiaryCause,
-      receiptStorageKey: ledgerReimbursements.receiptStorageKey,
-      fundId: ledgerReimbursements.fundId,
-      status: ledgerReimbursements.status,
-      reviewedByUserId: ledgerReimbursements.reviewedByUserId,
-      reviewedAt: ledgerReimbursements.reviewedAt,
-      boardMinute: ledgerReimbursements.boardMinute,
-      rejectionReason: ledgerReimbursements.rejectionReason,
-      paidAt: ledgerReimbursements.paidAt,
-      ledgerTransactionId: ledgerReimbursements.ledgerTransactionId,
-      submittedAt: ledgerReimbursements.submittedAt,
-      createdAt: ledgerReimbursements.createdAt,
-      updatedAt: ledgerReimbursements.updatedAt,
+      ...reimbursementColumns,
       memberFirstName: members.firstName,
       memberLastName: members.lastName,
       memberEmail: members.email,

@@ -3,10 +3,15 @@ import Link from "next/link";
 import { auth } from "@/lib/auth";
 import { listReimbursementsForMember } from "@/lib/ledger-queries";
 import {
+  receiptCellKind,
+  receiptHref,
+  receiptLabel,
+  type ReceiptRef,
+} from "@/lib/reimbursement-receipts";
+import {
   ReimbursementSubmitForm,
   WithdrawButton,
 } from "@/components/members/reimbursement-form";
-import type { LedgerReimbursement } from "@/lib/db/schema";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +58,45 @@ function StatusBadge({ status }: { status: string }) {
     >
       {label}
     </span>
+  );
+}
+
+const RECEIPT_LINK_CLASS =
+  "text-xs font-medium text-lions-blue hover:text-lions-blue-dark transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded";
+
+/** None, one or several receipts, from the carrier's one rule (DECISION-132). */
+function MemberReceipts({ id, receipts }: { id: string; receipts: ReceiptRef[] }) {
+  const kind = receiptCellKind(receipts);
+  const base = `/api/members/reimbursements/${id}`;
+  if (kind === "none") return <span className="text-xs text-gray-400">No receipt</span>;
+  if (kind === "single") {
+    return receipts[0].available ? (
+      <a href={receiptHref(base, receipts, 0)} target="_blank" rel="noopener noreferrer" className={RECEIPT_LINK_CLASS}>
+        View receipt
+      </a>
+    ) : (
+      <span className="text-xs text-gray-500">File not found</span>
+    );
+  }
+  return (
+    <details className="relative">
+      <summary className={`${RECEIPT_LINK_CLASS} cursor-pointer list-none inline-flex min-h-[44px] items-center`}>
+        Receipts ({receipts.length})
+      </summary>
+      <ul className="mt-1 space-y-1 rounded-2xl border border-gray-200 bg-white p-3 shadow-sm">
+        {receipts.map((ref, i) => (
+          <li key={ref.id ?? `legacy-${i}`} className="text-xs">
+            {ref.available ? (
+              <a href={receiptHref(base, receipts, i)} target="_blank" rel="noopener noreferrer" className={RECEIPT_LINK_CLASS}>
+                {receiptLabel(i, receipts.length, ref)}
+              </a>
+            ) : (
+              <span className="text-gray-500">{receiptLabel(i, receipts.length, ref)}: File not found</span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -111,7 +155,7 @@ async function MemberReimbursementsContent({ memberId }: { memberId: string }) {
         <div className="px-6 py-4 border-b border-gray-100">
           <h2 className="text-lg font-semibold text-gray-900">Request a Reimbursement</h2>
           <p className="text-sm text-gray-500 mt-0.5">
-            Attach your receipt and describe the expense. The treasurer reviews your request, assigns
+            Attach your receipts (up to 20) and describe the expense. Enter one total for the whole request. The treasurer reviews your request, assigns
             the fund, and pays it. You will receive an email when the status changes.
           </p>
         </div>
@@ -135,7 +179,7 @@ async function MemberReimbursementsContent({ memberId }: { memberId: string }) {
           </div>
         ) : (
           <ul className="divide-y divide-gray-100">
-            {reimbursements.map((r: LedgerReimbursement) => (
+            {reimbursements.map((r) => (
               <li key={r.id} className="px-6 py-4">
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -157,6 +201,9 @@ async function MemberReimbursementsContent({ memberId }: { memberId: string }) {
                         <span className="text-xs text-gray-500">
                           Cause: {r.beneficiaryCause}
                         </span>
+                      )}
+                      {r.receiptCount > 1 && (
+                        <span className="text-xs text-gray-500">{r.receiptCount} receipts</span>
                       )}
                       {r.paidAt && (
                         <span className="text-xs text-gray-500">
@@ -182,15 +229,7 @@ async function MemberReimbursementsContent({ memberId }: { memberId: string }) {
                   </div>
 
                   <div className="flex items-center gap-3 flex-shrink-0">
-                    {/* Receipt view link */}
-                    <a
-                      href={`/api/members/reimbursements/${r.id}/receipt`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs font-medium text-lions-blue hover:text-lions-blue-dark transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded"
-                    >
-                      View receipt
-                    </a>
+                    <MemberReceipts id={r.id} receipts={r.receipts} />
 
                     {/* Withdraw — only while submitted */}
                     {r.status === "submitted" && (
