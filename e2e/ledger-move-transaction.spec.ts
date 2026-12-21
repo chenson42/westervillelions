@@ -35,8 +35,8 @@ import {
  *
  * The treasurer's flow: an Administrative-fund income row that is really
  * public money is moved to the Activity Fund (reason required, ratchet and
- * "bank balance unchanged" shown), then "Record sweep now" links to the
- * sweep builder with the moved gift preselected. The
+ * "bank balance unchanged" shown), then "Open the sweep page" links to the
+ * sweep page, where the moved gift waits under Held back until its deposit is matched. The
  * correction then shows on the Compliance page. Also covers the lock label on a
  * row cleared by a closed reconciliation session, the reconcile-toggle
  * refusal on that row, PATCH `fundId` -> 400, and a delete refused with 409
@@ -226,7 +226,7 @@ test.describe("Move a transaction to another fund", () => {
     await signInAsAdmin(page);
   });
 
-  test("should move an Administrative income row to the Activity Fund and open the sweep builder with it preselected", async ({ page }) => {
+  test("should move an Administrative income row to the Activity Fund and open the sweep page with it held back", async ({ page }) => {
     // Arrange
     await openRegister(page, "administrative");
     const row = page.locator("tr", { hasText: PARTY_MOVE });
@@ -254,12 +254,15 @@ test.describe("Move a transaction to another fund", () => {
     expect(moved.bankAccountId).toBe(ids.adminBankId);
 
     // Act: follow the link to the sweep builder
-    await dialog.getByRole("link", { name: "Record sweep now" }).click();
+    await dialog.getByRole("link", { name: "Open the sweep page" }).click();
     await page.waitForURL(/\/admin\/ledger\/sweep\?sweep=/);
 
-    // Assert: the moved gift is preselected and nothing was recorded
-    await expect(page.locator(`#sweep-gift-${ids.movedTxnId}`)).toBeChecked();
-    await expect(page.getByRole("button", { name: "Review sweep" })).toBeEnabled();
+    // Assert: the moved gift is not in a bank deposit yet, so it waits under Held back (not
+    // preselected, not tickable into a review) and nothing was recorded
+    await expect(page.locator(`#sweep-gift-${ids.movedTxnId}`)).toHaveCount(0);
+    await expect(page.getByText(/Held back \(\d+\)/)).toBeVisible();
+    await expect(page.getByText(/bank deposit is not matched yet/i).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Review sweep" })).toBeDisabled();
     const sweepRows = await db.select().from(ledgerTransactions).where(ilike(ledgerTransactions.memo, `Sweep of ${PARTY_MOVE}%`));
     expect(sweepRows).toHaveLength(0);
   });
@@ -493,12 +496,13 @@ test.describe("Move a Foundation gift to the Club (cross-entity)", () => {
     await expect(dialog.getByRole("status")).toContainText("receipt letter stays attached");
   });
 
-  test("should open the sweep builder with the moved gift preselected and record nothing", async ({ page }) => {
+  test("should open the sweep page with the moved gift held back until its deposit is matched and record nothing", async ({ page }) => {
     // Arrange: the success step of a move is gone after a reload, so open the link the dialog builds
     await page.goto(`/admin/ledger/sweep?sweep=${sentGift.txnId}`);
 
-    // Assert: preselected, and no sweep entry exists for it
-    await expect(page.locator(`#sweep-gift-${sentGift.txnId}`)).toBeChecked();
+    // Assert: not preselected (its bank deposit is not matched), and no sweep entry exists for it
+    await expect(page.locator(`#sweep-gift-${sentGift.txnId}`)).toHaveCount(0);
+    await expect(page.getByText(/bank deposit is not matched yet/i).first()).toBeVisible();
     const sweepRows = await db.select().from(ledgerTransactions).where(ilike(ledgerTransactions.memo, `Sweep of ${TAG}%`));
     expect(sweepRows).toHaveLength(0);
   });

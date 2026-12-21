@@ -157,7 +157,7 @@ export async function cleanupMoveTransactionFixtures(): Promise<void> {
       ),
     );
   await db.delete(ledgerTransactions).where(ilike(ledgerTransactions.party, `${MOVE_FIXTURE_TAG}%`));
-  // A sweep recorded from a moved fixture gift (the "Record sweep now" flow) has
+  // A sweep recorded from a moved fixture gift (an older "Record sweep now" flow; the button is now "Open the sweep page" and records nothing) has
   // no party; its two legs carry the prefilled memo, which names the fixture
   // party ("Sweep of E2E QA Move ... gift moved from the Foundation on ...").
   await db

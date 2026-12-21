@@ -5,6 +5,7 @@ import { db } from "../src/lib/db";
 import {
   emailQueue,
   ledgerAuditLog,
+  ledgerBankAccounts,
   ledgerCategories,
   ledgerSettings,
   ledgerSweepCloseouts,
@@ -21,10 +22,14 @@ import { signInAsAdmin } from "./helpers/auth";
  * docs/work-log/2026-10-17-itemized-sweep-inc2b-sweep-batch-ui.md.
  *
  * Covers: a record user's select, review and post (always posts now; over the
- * notice threshold the board@ email is queued, DECISION-130); a wrong typed amount blocks Post and shows the
- * difference; a future date is refused; `?sweep=` preselects; a prior-year gift
- * asks for a reason; a manage user marks and unmarks a closeout; a user without
- * `ledger.record` is redirected; 360px has no horizontal page scroll.
+ * notice threshold the board@ email is queued, DECISION-130); select-and-confirm
+ * (DECISION-133): nothing is typed, only bank-confirmed gifts are listed (an unmatched
+ * gift waits under Held back), a sweep that takes Public Funds below zero shows a signed
+ * amber alert and a confirm sentence and still posts, and the done screen gives the bank
+ * transfer instructions with a Copy amount button and a way to open the batch; a future
+ * date is refused; `?sweep=` preselects; a prior-year gift needs no reason; a manage user
+ * marks and unmarks a closeout; a user without `ledger.record` is redirected; 360px has no
+ * horizontal page scroll on the list, the review or the done screen.
  *
  * Fixtures are direct DB inserts on the dev DB (never prod), tagged
  * "QATEST E2E Sweep Builder"; the one extra user is example.invalid. A batch over
@@ -74,7 +79,16 @@ async function cleanup(): Promise<void> {
   if (ours.length > 0) await db.delete(emailQueue).where(inArray(emailQueue.id, ours));
 }
 
-async function gifts(n: number, cents: number, opts: { date?: string } = {}): Promise<{ ids: string[]; total: number }> {
+/**
+ * Public Funds gifts. A gift is sweepable only when its deposit is in the bank
+ * (DECISION-133), and the legacy reconcile toggle counts, so the default is reconciled;
+ * `inBank: false` is an unmatched gift that waits under Held back.
+ */
+async function gifts(
+  n: number,
+  cents: number,
+  opts: { date?: string; inBank?: boolean } = {},
+): Promise<{ ids: string[]; total: number }> {
   const rows = await db
     .insert(ledgerTransactions)
     .values(
@@ -90,13 +104,13 @@ async function gifts(n: number, cents: number, opts: { date?: string } = {}): Pr
         memo: `${TAG} gift ${seq}`,
         status: "posted",
         recordedByUserId: adminId,
+        ...(opts.inBank === false ? {} : { reconciled: true, reconciledAt: new Date() }),
       })),
     )
     .returning({ id: ledgerTransactions.id, amountCents: ledgerTransactions.amountCents });
   return { ids: rows.map((r) => r.id), total: rows.reduce((s, r) => s + r.amountCents, 0) };
 }
 
-const dollars = (cents: number) => (cents / 100).toFixed(2);
 
 async function review(page: Page, ids: string[]) {
   await page.goto(`/admin/ledger/sweep?sweep=${ids.join(",")}`);
@@ -133,20 +147,30 @@ test.describe("sweep builder (Increment 2b)", () => {
     info.skip(!mirroredCategoryId, "needs a Club Public donations category with a Foundation counterpart on this database");
   });
 
+  test("should explain that gifts are waiting for their bank deposit when no gift is ready (empty state b)", async ({ page }) => {
+    await signInAsAdmin(page);
+    await gifts(1, 1_000, { inBank: false });
+    await page.goto("/admin/ledger/sweep");
+    await expect(page.getByRole("heading", { name: "Gifts ready to sweep" })).toBeVisible();
+    test.skip((await page.getByText(/^Select all \d+ gifts?$/).count()) > 0, "this database has other gifts that are ready to sweep, so the empty state cannot show");
+
+    await expect(page.getByText(/waiting for (its|their) bank deposit to be matched\. Match (it|them) in bank reconciliation, then come back\./)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open bank reconciliation" }).first()).toBeVisible();
+  });
+
   test("should preselect from ?sweep=, review, and post a small batch right away", async ({ page }) => {
     await signInAsAdmin(page);
     const g = await gifts(2, 1_000);
     await review(page, g.ids);
 
-    await expect(page.getByText("posts right away")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Post sweep" })).toBeDisabled();
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total));
-    await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
+    // Nothing is typed any more: Post is available as soon as the review loads.
+    await expect(page.getByText("post right away").first()).toBeVisible();
+    await expect(page.locator("#sweep-bank-amount, #sweep-board-minute, #sweep-prior-year-reason")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Post sweep" })).toBeEnabled();
 
     await page.getByRole("button", { name: "Post sweep" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Post sweep" }).click();
-    await expect(page.getByRole("heading", { name: "Sweep posted" })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole("heading", { name: "Sweep entries recorded" })).toBeVisible({ timeout: 60_000 });
 
     const copies = await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids));
     expect(copies).toHaveLength(2);
@@ -162,11 +186,9 @@ test.describe("sweep builder (Increment 2b)", () => {
     const g = await gifts(2, each);
     await review(page, g.ids);
     await expect(page.getByText("the board is emailed").first()).toBeVisible();
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total));
-    await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
     await page.getByRole("button", { name: "Post sweep" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Post sweep" }).click();
-    await expect(page.getByRole("heading", { name: "Sweep posted" })).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByRole("heading", { name: "Sweep entries recorded" })).toBeVisible({ timeout: 90_000 });
     await expect(page.getByText("Sent to the board for approval")).toHaveCount(0);
     const copies = await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids));
     expect(copies).toHaveLength(2);
@@ -194,11 +216,9 @@ test.describe("sweep builder (Increment 2b)", () => {
       if (req.method() === "POST" && new URL(req.url()).pathname === "/api/admin/ledger/sweep-batches") creates.push(req.url());
     });
     await review(page, g.ids);
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total));
-    await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
     await page.getByRole("button", { name: "Post sweep" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Post sweep" }).dblclick();
-    await expect(page.getByRole("heading", { name: "Sweep posted" })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByRole("heading", { name: "Sweep entries recorded" })).toBeVisible({ timeout: 60_000 });
     expect(creates).toHaveLength(1);
     const copies = await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids));
     expect(copies).toHaveLength(2);
@@ -224,8 +244,6 @@ test.describe("sweep builder (Increment 2b)", () => {
     )[0];
     test.skip(!other, "needs a second active Foundation income category");
     await review(page, g.ids);
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total));
-    await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
     await db.update(ledgerCategories).set({ mirrorsCategoryId: other.id }).where(eq(ledgerCategories.id, own.id));
     try {
       await page.getByRole("button", { name: "Post sweep" }).click();
@@ -239,17 +257,86 @@ test.describe("sweep builder (Increment 2b)", () => {
     }
   });
 
-  test("should block Post on a wrong amount and show the difference", async ({ page }) => {
+  test("should show a signed amber warning when the sweep takes Public Funds below zero, repeat it in the confirm dialog, and still post (live check L3)", async ({ page }) => {
     await signInAsAdmin(page);
     const g = await gifts(2, 1_000);
+    // A posted Public Funds expense far larger than any plausible balance plus these gifts.
+    await db.insert(ledgerTransactions).values({
+      entityId: x.clubEntityId,
+      fundId: x.activityFundId,
+      bankAccountId: x.adminBankId,
+      txnDate: giftDate,
+      flow: "expense",
+      amountCents: 1_500_000_000,
+      party: `${TAG} Spend`,
+      memo: `${TAG} spend`,
+      status: "posted",
+      recordedByUserId: adminId,
+    });
     await review(page, g.ids);
-    await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total + 100));
-    await expect(page.getByText("That is $1.00 more than the selected gifts total.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Post sweep" })).toBeDisabled();
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total - 100));
-    await expect(page.getByText("That is $1.00 less than the selected gifts total.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Post sweep" })).toBeDisabled();
+
+    const alert = page.getByRole("alert").filter({ hasText: "will be -$" });
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText(`This sweep is $${(g.total / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })}`);
+    await expect(page.getByRole("button", { name: "Post sweep" }), "a warning never blocks Post").toBeEnabled();
+
+    await page.getByRole("button", { name: "Post sweep" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText("will be -$");
+    await dialog.getByRole("button", { name: "Post sweep" }).click();
+    await expect(page.getByRole("heading", { name: "Sweep entries recorded" })).toBeVisible({ timeout: 60_000 });
+    const copies = await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids));
+    expect(copies).toHaveLength(2);
+  });
+
+  test("should show the bank transfer instructions on the done screen, copy the plain amount, and open the batch", async ({ page, baseURL }) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(baseURL ?? "http://localhost:3000").origin });
+    await signInAsAdmin(page);
+    const g = await gifts(2, 1_234);
+    const accounts = await db.select().from(ledgerBankAccounts).where(inArray(ledgerBankAccounts.id, [x.adminBankId, x.foundationBankId]));
+    const nameOf = (id: string) => accounts.find((a) => a.id === id)!.name;
+    await review(page, g.ids);
+    await page.getByRole("button", { name: "Post sweep" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Post sweep" }).click();
+    await expect(page.getByRole("heading", { name: "Sweep entries recorded" })).toBeVisible({ timeout: 60_000 });
+
+    await expect(page.getByText("The entries are recorded. The money has not moved until you make the transfer at your bank.")).toBeVisible();
+    const card = page.getByTestId("sweep-transfer-instructions");
+    await expect(card).toBeVisible();
+    await expect(card).toContainText(`$${(g.total / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })}`);
+    await expect(card).toContainText(nameOf(x.adminBankId));
+    await expect(card).toContainText(nameOf(x.foundationBankId));
+    await expect(card).toContainText("Itemized sweep: 2 gifts");
+    await expect(page.getByRole("link", { name: "Open bank reconciliation" })).toBeVisible();
+
+    await card.getByRole("button", { name: "Copy amount" }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe((g.total / 100).toFixed(2));
+
+    await page.getByRole("button", { name: "View the batch" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Itemized sweep: 2 gifts", { timeout: 20_000 });
+    await expect(dialog.getByTestId("sweep-bank-status")).toContainText("Not yet matched to a bank statement line");
+  });
+
+  test("should list an unmatched gift under Held back with the reason and a link to reconciliation, and never let it into a review", async ({ page }) => {
+    await signInAsAdmin(page);
+    const [ready] = (await gifts(1, 1_000)).ids;
+    const [waiting] = (await gifts(1, 1_111, { inBank: false })).ids;
+
+    await page.goto(`/admin/ledger/sweep?sweep=${ready},${waiting}`);
+
+    await expect(page.locator(`#sweep-gift-${ready}`)).toBeChecked();
+    await expect(page.locator(`#sweep-gift-${waiting}`), "an unmatched gift has no tick box in the ready list").toHaveCount(0);
+    await expect(page.getByText("One of the gifts you came here with cannot be swept right now.")).toBeVisible();
+    const held = page.locator("details", { hasText: "Held back" });
+    await expect(held).toHaveJSProperty("open", true);
+    await expect(held).toContainText("bank deposit is not matched yet");
+    await expect(page.getByRole("link", { name: "Open bank reconciliation" }).first()).toHaveAttribute("href", /\/admin\/ledger\/reconciliation/);
+    await expect(page.getByText("1 gift selected").first()).toBeVisible();
+    await page.getByRole("button", { name: "Review sweep" }).click();
+    await expect(page.getByRole("heading", { name: "Review the sweep" })).toBeVisible();
+    await expect(page.getByText("Checking the gifts…")).toHaveCount(0);
+    await expect(page.getByRole("list", { name: "Gifts in this sweep" }).getByRole("listitem")).toHaveCount(1);
   });
 
   test("should limit the sweep date to today and refuse a future date", async ({ page }) => {
@@ -262,21 +349,20 @@ test.describe("sweep builder (Increment 2b)", () => {
     tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
     await page.locator("#sweep-date").fill(tomorrow.toISOString().slice(0, 10));
     await expect(page.getByRole("alert").filter({ hasText: "cannot be in the future" })).toBeVisible();
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total));
-    await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
     await expect(page.getByRole("button", { name: "Post sweep" })).toBeDisabled();
   });
 
-  test("should ask a manage user for a reason on a prior-year gift", async ({ page }) => {
+  test("should not ask for a reason on a prior-year gift and should post it for a manage user", async ({ page }) => {
     await signInAsAdmin(page);
     const g = await gifts(1, 1_000, { date: "2024-01-15" });
     await review(page, g.ids);
-    await expect(page.getByText("Manage Ledger permission and a reason").first()).toBeVisible();
-    await page.locator("#sweep-bank-amount").fill(dollars(g.total));
-    await page.locator("#sweep-board-minute").fill(`${TAG} minute`);
-    await expect(page.getByRole("button", { name: "Post sweep" })).toBeDisabled();
-    await page.locator("#sweep-prior-year-reason").fill("These gifts were missed in the last cycle.");
+    await expect(page.getByText("Manage Ledger permission").first()).toBeVisible();
+    await expect(page.locator("#sweep-prior-year-reason")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Post sweep" })).toBeEnabled();
+    await page.getByRole("button", { name: "Post sweep" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Post sweep" }).click();
+    await expect(page.getByRole("heading", { name: "Sweep entries recorded" })).toBeVisible({ timeout: 60_000 });
+    expect(await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids))).toHaveLength(1);
   });
 
   test("should let a manage user mark a gift as already handled and unmark it", async ({ page }) => {
@@ -318,7 +404,7 @@ test.describe("sweep builder (Increment 2b)", () => {
     await context.close();
   });
 
-  test("should have no horizontal page scroll at 360px on the list and the review", async ({ page }) => {
+  test("should have no horizontal page scroll at 360px on the list, the review, the done screen and the batch dialog", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await signInAsAdmin(page);
     const g = await gifts(2, 1_000);
@@ -330,5 +416,13 @@ test.describe("sweep builder (Increment 2b)", () => {
     await expect(page.getByRole("heading", { name: "Review the sweep" })).toBeVisible();
     await expect(page.getByText("Checking the gifts…")).toHaveCount(0);
     expect(await overflow()).toBeLessThanOrEqual(0);
+    await page.getByRole("button", { name: "Post sweep" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Post sweep" }).click();
+    await expect(page.getByRole("heading", { name: "Sweep entries recorded" })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("sweep-transfer-instructions")).toBeVisible();
+    expect(await overflow(), "the done screen with the instruction card").toBeLessThanOrEqual(0);
+    await page.getByRole("button", { name: "View the batch" }).click();
+    await expect(page.getByRole("dialog").getByTestId("sweep-transfer-instructions")).toBeVisible({ timeout: 20_000 });
+    expect(await overflow(), "the batch dialog").toBeLessThanOrEqual(0);
   });
 });

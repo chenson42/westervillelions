@@ -415,7 +415,11 @@ export const SWEEP_FIFO_LINE =
 export interface SweepConfirmCopy {
   /** "N gifts, $X. The entries post right away[ and the board is emailed]. ..." */
   lead: string;
-  /** What the fund will be afterward; null when nothing is accepted. */
+  /**
+   * What the fund will be afterward; null when nothing is accepted, and null
+   * when `negative` is present (the amber sentence already states the balance
+   * after, so the dialog never says it twice).
+   */
   balance: string | null;
   /** The amber sentence, only when the server warned the sweep goes below zero. */
   negative: string | null;
@@ -434,7 +438,7 @@ export function describeSweepConfirm(preview: SweepPreviewResponse, labels: Fund
     lead: `${preview.count} ${gifts}, ${money(preview.totalCents)}. The entries post right away${
       preview.willNotifyBoard ? " and the board is emailed" : ""
     }. A manager can void the batch until a bank statement clears it.`,
-    balance: describeFundBalanceAfter(preview.fundBalance, labels),
+    balance: warning ? null : describeFundBalanceAfter(preview.fundBalance, labels),
     negative: warning ? describeSweepWarning(warning, labels) : null,
     tail: "The money does not move until you make the transfer.",
   };

@@ -37,8 +37,8 @@ What stays: the large-payment notice to `board@` (DECISION-130), void, the Found
 | 2 — Architectural review | architect | Complete | Approved with suggestions | 2026-12-21 |
 | 3 — Technical design | tech-lead | Complete | Design complete; implementers: api-developer then ux-developer | 2026-12-21 |
 | 4 — Implementation | api-developer, then ux-developer | Complete (api-developer, ux-developer) | tsc, lint, test, build:only green | 2026-12-21 |
-| 5 — Verification | qa | Pending | — | — |
-| 6 — Shipped vs intent | analyst | Pending | — | — |
+| 5 — Verification | qa | Complete | PASS | 2026-12-21 |
+| 6 — Shipped vs intent | analyst | Complete | SHIP WITH NOTES | 2026-12-21 |
 
 ---
 
@@ -710,67 +710,183 @@ The carrier, the batch module, the three sweep-batch routes, `bankAccountLabel` 
 
 # Phase 5 — Verification (qa)
 
-**Date:** YYYY-MM-DD
-**Verified by:** qa
+## Phase 5 — Verification — 2026-12-21
 
-## Type Check
+**Owner:** qa
+**Status:** complete
 
-`pnpm exec tsc --noEmit`: PASS / FAIL
+### Summary
+**Verdict: PASS.** Measured on the worktree `claude/sweep-select-and-confirm-258c21` at the merge commit `9bed43f` (main at v1.107.0 plus the Phase 4 WIP), with only the five e2e files listed under Outputs modified on top. tsc, lint, 364 files / 6017 unit tests and `pnpm build:only` are green; 64 e2e tests across the five affected specs ran against a dev server on :3088 and 63 passed, 1 skipped by design (empty state b, see handoff notes); live checks L1 to L7 all observed at their expected rate; the 360px done screen and batch dialog have no horizontal scroll and look right. No implementation defect found.
 
-## Production Build
+### What I did
+- **E2E specs updated** (qa owns these): `e2e/ledger-sweep-batch-api.spec.ts`, `-batch-ui.spec.ts`, `-builder.spec.ts`, `e2e/ledger-move-transaction.spec.ts` (button "Open the sweep page", moved gift is under Held back; a second test in the same file, the cross-entity "open the sweep builder with the moved gift preselected", was also stale because a cross-entity moved gift is unmatched, so it now asserts Held back), and the comment in `e2e/helpers/ledger-fixture-cleanup.ts`. `ledger-large-payment-notice.spec.ts` needed no change and stayed green.
+  - Fixtures: every gift is reconciled by default (the legacy toggle the shared predicate counts); `inBank: "none"` and `"matched"` (an open session, a bank line and a `ledger_reconciliation_matches` row, removed by session in cleanup) in the API spec; `inBank: false` in the builder spec.
+  - New API cases: stale expected total 409 `total_changed` (L2, then the same gifts post once the total agrees); unmatched gifts `not_in_bank` on preview and 409 `rows_refused` (3 of 3) on create, nothing written (L1); gift matched in an open session accepted and counted `matchedOpenCount`; stale-tab body 400 `invalid_amount` (L4); new body plus the three legacy keys 201, `board_minute` NULL on the leg and all copies (L4); prior-year gift posts for the admin with no reason and exactly one `sweep_batch_created` row names the actor and the new fields (L5); balance before/after and `exceeds_fund_balance` warning below zero with `canPost` still true (L3 API half); detail returns both account labels and `bankStatus` waiting then cleared, no party/memo/donor key; unmatched leg is a match candidate (L7); the board@ notice contains no "balance" (L6).
+  - New UI cases: batch dialog card and "Not yet matched" on a fresh batch, gone once the leg is reconciled (reads "Cleared on a bank statement."); guide text adds "bank deposit" and "the money has not moved until you make the transfer" and no "board-minute" or "amount that reached the bank"; builder: nothing to type (no `#sweep-bank-amount`, `#sweep-board-minute` or reason field), signed amber alert plus the confirm sentence and the sweep still posts (L3), done screen with entries-first note, amount, both account names, reference, Copy amount (clipboard holds the plain `x.xx`), View the batch and the reconciliation link, unmatched gift under Held back (open, reason, reconciliation link, no tick box, a preselected unmatched id is dropped from the review), prior-year gift needs no reason, 360px now also covers the done screen with the card and the batch dialog.
+- **Gates**, run in order on the same tree: `pnpm exec tsc --noEmit` PASS; `pnpm lint` PASS (0 errors, the 2 known warnings in `e2e/santas-workshop-storybook.spec.ts` and `budget-context-panel.tsx`, neither touched); `pnpm test` PASS, 364 files, 6017 tests, 8.05s; `pnpm build:only` PASS (route table printed, no errors).
+- **E2E run** (single worker, dev server `pnpm dev -p 3088`, `DATABASE_URL` host `ep-orange-sunset-am8erati` verified not the production endpoint; `.env.local` is loaded by the `test:e2e` script, which never sets `PROD_DATABASE_URL`; no `scripts/*` run; no email allowlist touched):
 
-`pnpm build:only`: PASS / FAIL
+| Spec | Total | Passed | Failed | Skipped |
+|------|-------|--------|--------|---------|
+| `ledger-sweep-batch-api.spec.ts` | 21 | 21 | 0 | 0 |
+| `ledger-sweep-batch-ui.spec.ts` | 6 | 6 | 0 | 0 |
+| `ledger-sweep-builder.spec.ts` | 13 | 12 | 0 | 1 (empty state b) |
+| `ledger-move-transaction.spec.ts` | 15 | 15 | 0 | 0 |
+| `ledger-large-payment-notice.spec.ts` | 10 | 10 | 0 | 0 |
+| Total | 65 | 64 | 0 | 1 |
 
-## Dev-Server Smoke Test
+  Durations 1.2 m, 1.9 m (ui and builder together), 1.3 m (move and notice together). Passed on the first run; I did not iterate on any red.
+- **Live checks** (observed rates):
 
-`pnpm dev` against `.env.local` reaches the routes without runtime error: PASS / FAIL
-Notes: [...]
+| Check | Result |
+|-------|--------|
+| L1 hand-POST 3 unmatched gifts | 3/3 `not_in_bank` on preview and on the 409 `rows_refused`; 0 rows written |
+| L2 total 1 cent off | 409 `total_changed` with `derivedCents` and `expectedCents`, 0 rows; same gifts then post 201 |
+| L3 negative balance | alert shown 1/1 (UI), confirm sentence shown 1/1, sweep posted 1/1; Post stayed enabled; API half 1/1 |
+| L4 legacy keys | 201 with `board_minute` NULL on the leg and 3 of 3 copies (4/4); stale-tab body 400 `invalid_amount`, 0 rows |
+| L5 audit trail | 1 `sweep_batch_created` row for 1 batch, actor = the admin, new fields present (1/1); also read in the matched-in-open-session case (`reconciledCount` 0, `matchedOpenCount` 2). Dev roster: **4 active users hold `ledger.record`** (production roster unmeasured) |
+| L6 over-threshold | exactly 1 `blocked_non_production` board@ row per batch; body has count and total; no balance figure, no approval link, no donor or memo |
+| L7 unmatched leg | listed by `getCandidateTransactionsForMatching` for the Club account as an expense of the batch total (1/1). The outstanding-payment list in a later session was **not** exercised end to end (it is a pure summary of the same unmatched posted rows, pinned by `reconciliation-outstanding.test.ts`) |
 
-## Manual Click-Through
+- **360px look** (Playwright screenshots, since deleted with the throwaway spec; viewed by me): select list with the held-back note and a collapsed Held back card; review with the amber negative-balance alert above the gift list; confirm dialog (balance sentence and the amber sentence, fits the viewport); done screen (entries-first note, card with the five rows stacked one column, steps, Copy amount at 44px height, the toast overlaps the links only while it is showing); batch dialog (status line then the card, scrolls inside the dialog). Page overflow is asserted `<= 0` in the 360px e2e for list, review, done screen and batch dialog.
 
-| Flow | Result | Notes |
-|------|--------|-------|
-| [user flow] | [pass / fail] | [observation] |
+### Regression Tests Added
+- `ledger-sweep-batch-api.spec.ts` "should preview an unmatched gift as not_in_bank, refuse a hand-built create with 409 rows_refused, and write nothing" (guards the server-side in-bank gate, not just the page).
+- `ledger-sweep-batch-api.spec.ts` "should refuse a stale expected total with 409 total_changed" and the stale-tab and legacy-key cases (guard the replacement for the typed-amount check).
+- `ledger-sweep-builder.spec.ts` "should list an unmatched gift under Held back ... and never let it into a review" and `ledger-move-transaction.spec.ts` (two tests) (guard the Move follow-through that would otherwise land the treasurer on a held-back row with a button that promises a sweep).
 
-## Regression Notes Added (bug fixes)
+### Coverage on Critical Modules
+Not run (no change to `events.ts`, `permissions.ts` or `members.ts`; the sweep carrier and batch module are covered by the Phase 4 suites, which are green).
 
-- [work-log entry name — guards against: brief description]
+### Feature-Gate Audit
 
-## Verdict
+| Route or action | `auth()` present? | `hasFeature(...)` present? | Correct `FEATURES.*` key? |
+|-----------------|-------------------|----------------------------|----------------------------|
+| `POST /api/admin/ledger/sweep-batches` (create) | yes (`authorizeSweep`, 401) | yes (403) | `LEDGER_RECORD`; prior-year tier additionally `LEDGER_MANAGE` (server-side `manage_required`) |
+| `POST .../sweep-batches/preview` | yes | yes | `LEDGER_RECORD` |
+| `GET .../sweep-batches/[legId]` (detail) | yes | yes | any of `LEDGER_VIEW`, `LEDGER_RECORD`, `LEDGER_MANAGE`, `LEDGER_APPROVE` (unchanged; the three new fields are account names and a status, no PII) |
+| `/admin/ledger/sweep` page | yes | yes (`LEDGER_RECORD`, `LEDGER_MANAGE` for the manager controls) | `LEDGER_RECORD` |
 
-[PASS | FAIL]
+Read from the route files, not inferred from tests. 401 signed-out and 403 without the feature are asserted in the API spec's first test for create, preview, detail, void and closeouts.
+
+### Open questions / handoff notes
+- **Next agent: analyst (Phase 6).**
+- **Unmeasured:** the empty state (b) e2e (all gifts waiting, none ready) skips because the dev database holds 3 real reconciled, unswept Quicken-import gifts, so a ready gift always exists. It is pinned by `sweep-batch-builder.test.tsx` (static markup) and the copy appears in the held-back note screenshot path; I did not see the empty state (b) in a browser. L7's outstanding-payment half is likewise unmeasured end to end.
+- **Observation, not a defect:** the negative-balance alert on the review step says "Activity Fund is already -$X. This sweep is ... After it ... will be -$Y" when the balance was already negative, and the confirm dialog shows the same fact twice (the always-printed balance line plus the amber sentence). Duplicative but not wrong; ux may want to drop one when the amber sentence is present.
+- **Observation:** the Phase 4 note that the ux step did no browser check is now closed for the done screen, confirm dialog, review and batch dialog at 360px.
+- `pnpm dev` regenerated an untracked `AGENTS.md` in the worktree; I deleted it (next dev re-creates it). My throwaway screenshot spec `e2e/tmp-qa-sweep-shots.spec.ts` was deleted; its fixtures (tag `QATEST E2E Sweep Shots`) were removed by its own cleanup and a leftover check on the dev DB returned 0 rows for every `QATEST E2E Sweep%` tag and 0 fixture sessions. Dev server on :3088 stopped.
+- Nothing committed.
+
+### Outputs
+- Modified (tests only): `e2e/ledger-sweep-batch-api.spec.ts`, `e2e/ledger-sweep-batch-ui.spec.ts`, `e2e/ledger-sweep-builder.spec.ts`, `e2e/ledger-move-transaction.spec.ts`, `e2e/helpers/ledger-fixture-cleanup.ts` (comment).
+- This work-log section. No decisions logged (DECISION-133 stays Proposed until Phase 6).
+
+### Verdict: PASS
 
 ---
 
 # Phase 6 — Shipped vs Intent (analyst)
 
+**Owner:** analyst
+**Status:** complete
+**Date:** 2026-12-21
+
+### Summary
+I re-read the user's request, my Phase 1, the architect and tech-lead rulings and QA's Phase 5 PASS, then read the shipped diff (45 files under `src` and `e2e` since `3fa9b46`, plus the five uncommitted e2e edits). The feature delivers what the user asked for: select bank-confirmed gifts, confirm once, entries post, the app says what transfer to make, and nothing about an amount, minute or reason is asked. I made one small fix of my own (the duplicated negative balance in the confirm dialog, below), promoted DECISION-133 to Resolved after correcting four sentences against QA's measurements, and found two things QA left unmeasured that I accept and track.
+
 ## VERDICT
 
-[SHIP IT | SHIP WITH NOTES | NEEDS REWORK]
+**SHIP WITH NOTES.** Nothing blocks the ship. Three follow-ups are tracked (B-236 existing, B-238 new, B-233 existing with an added check).
 
 ## ONE-LINE TAKE
 
-> [The shipped feature in one honest sentence.]
+> The treasurer now ticks gifts whose deposit is already in the bank, confirms once, and is told the exact transfer to make; the controls that used to be typed attestations are now a server-enforced gate, a server-checked total, a loud signed warning and an audit note.
 
 ## What's Working
 
-- [Specific. The flow that works well and why.]
+- **The user's verbs are the whole flow.** Select (list shows only reconciled or matched gifts), review (derived total, per-gift category and receipt state, balance after), confirm (one `ConfirmDialog`), done screen (amount with Copy amount, From, To, date, reference, two steps, link to reconciliation, "View the batch"). QA's UI specs assert there is no `#sweep-bank-amount`, `#sweep-board-minute` or reason field, and Post is enabled as soon as the preview can post. I grepped `src` for every removed name (`bankAmountCents`, `minute_required`, `total_mismatch`, `needsReason`, `not_matched_to_deposit`, `unmatched_sources`, the two field ids): the only hits outside tests are the `LEGACY_IGNORED_KEYS` line, one route comment explaining it, and unrelated Santa's Workshop `needsReason`.
+- **The gate cannot be bypassed from the API.** L1 hand-posted 3 unmatched gifts: 3 of 3 refused `not_in_bank`, 0 rows written. It lives in the one classifier under the source lock, so the page cannot list what create would refuse.
+- **The replacement for the typed amount is real.** `expectedTotalCents` is the figure on screen, typed by nobody; L2 a total 1 cent off gave 409 `total_changed` with 0 rows. The int4 bound is spelled once.
+- **The incident that prompted Q5 is now loud.** The review shows a signed amber alert above the gift list; the confirm dialog carries the same sentence; the sweep still posts (L3 1/1). The `-$16.00` signed formatter closes the `Math.abs` trap that made the old warning misprint a negative balance.
+- **What the user said stays, stays.** The `board@` notice (L6: one `blocked_non_production` row, count and total, no balance figure), void, the Foundation copies and acknowledgments are untouched, and `ledger.manage` still gates a prior-year gift.
 
 ## Intent-vs-Shipped Diff
 
-- Phase 1 said: [X]. Shipped: [Y]. Verdict: [matches | acceptable drift | regression]
+| Item | Phase 1 said | Shipped | Verdict |
+|---|---|---|---|
+| Verb: select already-reconciled gifts | Pick bank-confirmed gifts; "reconciled" = reconciled or matched | `not_in_bank` in the one classifier, evaluated in memory under the lock; unmatched gifts stay visible under Held back with the reason and a reconciliation link | matches |
+| Verb: confirm and make the entries | Two-step flow kept (select, review, one confirm) | Same; confirm is a non-destructive `ConfirmDialog`, "Post sweep" | matches |
+| Verb: instructions to make the bank transfer | Done screen carries amount, from, to, date, reference | `describeBankTransfer()` card plus Copy amount (plain `916.00`), entries-first note, links to both registers and reconciliation | matches |
+| No amount, minute or reason asked | Remove all three | None collected or written; `board_minute` NULL on the leg and 3 of 3 copies (L4); legacy keys ignored for one release | matches |
+| Q1 restrict sources | Yes, server-enforced | Yes (L1) | matches |
+| Q2 what replaces the typed amount | Layered; `expectedTotalCents` "recommended" | Required on create, 409 `total_changed` | matches (firmer than recommended, as Phase 2 ruled) |
+| Q3 matching the leg later | Nothing new needed | Leg offered as a match candidate 1/1 (L7); the later outstanding-payment listing not exercised end to end | matches, half measured (note 2) |
+| Q4 persist instructions on the batch detail | Yes, derived; plus a "Waiting for the bank transfer" list on the sweep page | Derived detail (`fromAccountLabel`, `toAccountLabel`, `bankStatus`), card in the dialog only while waiting; **the waiting list deferred** | acceptable drift (Phase 2 ruling 8; B-233) |
+| Q5 below zero | Warn loudly in review and confirm; never refuse | Delivered; the confirm dialog showed the fact twice, fixed in this phase | matches (after fix) |
+| Prior-year gifts | Keep `ledger.manage`, drop the reason | Same | matches |
+| Date semantics | Entries booked on the sweep date; keep `future_date`; rewrite guide sentences | Same; guide has "After you post: make the transfer" and "Month ends" | matches |
+| Phase 1 Gap 5 from-account check | Non-blocking warning, or B-233 | `gift_account_differs` warning in "Things to know" (unit-pinned; refusing and defaulting is B-234) | matches |
+| Phase 1 Gap 2 Move follow-through | Held back until matched, with updated copy | Button is "Open the sweep page"; Move copy and two Move e2e tests updated | matches |
+| Phase 1 Gap 4 empty states | Two states | (a), (b), (c) shipped; (b) pinned by static markup only | matches, unmeasured in a browser (note 1) |
+| Phase 1 Gap 9 audit | Add balance, counts, prior-year flag | `expectedTotalCents`, `balanceBefore/AfterCents`, `priorFiscalYear`, `reconciledCount`, `matchedOpenCount`, fixed `details` sentence (L5 1/1) | matches |
 
 ## Edge Cases
 
-- Empty state: [pass | fail | not applicable]
-- Failure microcopy: [pass | fail]
-- Permission gate: [pass | fail]
-- Mobile (360px): [pass | fail]
+- Empty state: **pass with a note.** (a) and (c) are exercised; (b) "N gifts are waiting for their bank deposit to be matched" is covered by `sweep-batch-builder.test.tsx` (lines 118 to 139) but the e2e skipped because the dev database always holds a ready gift, so I have not seen it in a browser.
+- Failure microcopy: **pass.** `invalid_amount` tells a stale tab to reload; `total_changed` has its own in-place re-preview that keeps the selection; `not_in_bank` names reconciliation; a code the page does not know falls to the existing verify path. No stack traces or raw codes reach the user.
+- Permission gate: **pass.** Create and preview `ledger.record`, prior-year tier additionally `ledger.manage` (403 `manage_required`), detail view/record/manage/approve, page `ledger.record`; QA read the route files and asserted 401 and 403. No new key, no migration.
+- Mobile (360px): **pass.** QA viewed select, review, confirm dialog, done screen and batch dialog at 360px and asserted page overflow `<= 0` for list, review, done screen and dialog.
+- Brand: **pass.** No native dialogs in any `sweep-*` component (scan-pinned), no `rounded-full` on a control (the one hit is the non-interactive row chip), copy says "posted" and "emailed", fund names come from `FundLabels`, no donor, party or memo on the instruction card.
 
-## Follow-Ups (if SHIP WITH NOTES)
+## The duplicated negative balance (QA's observation): fixed before ship
 
-- [Concrete, actionable. Each gets its own work-log entry.]
+QA saw the confirm dialog state a below-zero balance twice in two adjacent paragraphs ("Public Funds will be -$16.00 after this sweep." and then the amber "... After it, Public Funds will be -$16.00."). I decided it should not ship that way: the confirm dialog is the one place the user reads slowly, and a repeated sentence there reads as a rendering bug and teaches people to skim. The fix is two lines in `describeSweepConfirm` (`src/components/admin/ledger/sweep-builder-logic.ts`): when the server's `exceeds_fund_balance` warning is present, the plain balance line is null and the amber sentence carries the balance after; the plain line still prints in every other case. The UI still never computes `afterCents < 0` itself. One test in `sweep-builder-logic.test.ts` changed (the negative case now expects `balance` null and the amber sentence signed). `src/components/admin/ledger/sweep-batch-builder.test.tsx` and e2e L3 (`dialog` contains "will be -$") are unaffected. Re-run: the three affected files 103 of 103, `pnpm test` 364 files / 6017 tests green, `pnpm exec tsc --noEmit` clean, eslint clean on the changed files. I did not re-run the Playwright L3 spec; its assertion matches the amber sentence, which is still in the dialog.
 
-## Red Flags (if NEEDS REWORK)
+I also corrected one stale comment (`src/lib/reconciliation-queries.ts`, which still pointed at the deleted `not_matched_to_deposit` flag).
 
-- [Specific. What has to change before this ships.]
+## DECISION-133: re-read and promoted to Resolved
+
+Each factual sentence was checked against QA's Phase 5 measurements. Four edits, all in `docs/decisions.md`:
+1. **Item 5** said the confirm dialog "always prints the balance after and, when below zero, repeats the warning"; now says it states the balance after once, as the plain line or the amber sentence, never both (the fix above).
+2. **Residual risk, L7** said the leg appearing as an outstanding payment was "believed, unmeasured"; now says the match-candidate half is measured 1/1 and the outstanding-payment half was not exercised end to end.
+3. **Residual risk, roster** now records the measured dev figure (4 active `ledger.record` holders; production unmeasured).
+4. **Impact** said three e2e specs; it is four (three sweep specs and the Move spec).
+Also added a "Measured at Phase 5" paragraph with the observed rates for L1 to L6 and the two things not measured, changed the Status from Proposed to Resolved, and changed the cross-reference lines on DECISION-126 and DECISION-058 from "Proposed" to "Resolved". Every other sentence in the decision matches what shipped (item 1 gate and agreement, item 2 `total_changed` and overflow-first, item 3 NULL minute and the audit note's `priorFiscalYear`, item 4 manage tier, item 6 derived instructions and leg-only `bankStatus`, item 7 unchanged list, item 8 legacy keys).
+
+**CLAUDE.md bullet** ("Itemized sweep is entries-first"): accurate against the shipped code and QA's measurements; the sentence "the confirm dialog repeats it" remains true (the dialog carries the same sentence in amber). No edit needed.
+
+## Follow-Ups (SHIP WITH NOTES)
+
+Each gets its own work-log entry when picked up.
+
+1. **B-236 (existing, must-do, small): remove `LEGACY_IGNORED_KEYS` one release after this ships.** It is the only tolerance for a browser tab open across the deploy; leaving it indefinitely keeps three dead request keys alive. Already in `docs/backlog.md` with the right priority.
+2. **B-238 (proposed, new): measure the two unseen pieces on the first real sweep, and give empty state (b) a deterministic test.** (a) Empty state (b) (every gift waiting for its bank deposit) was never seen in a browser, because the shared dev database always holds a ready gift; give the e2e a fixture-independent way to reach it (for example, scoping the page to a throwaway fund or session, or asserting via the component with a seeded candidates prop in a page-level test). (b) After the first production sweep and the next Club reconciliation, confirm the unmatched leg shows as an outstanding payment, and record it here; until then DECISION-133 states it as believed. Priority: should-do, low effort.
+
+> **Proposed backlog text for the orchestrator to file (next free id is B-238):** *B-238 — Measure the sweep's two unmeasured pieces. (added 2026-12-21 from `docs/work-log/2026-12-21-sweep-select-and-confirm.md` Phase 6; priority: should-do) The empty state "N gifts are waiting for their bank deposit to be matched" is pinned only by static-markup tests because the shared dev database always has a ready gift; give it a deterministic e2e. After the first entries-first sweep on production, confirm in the next Club reconciliation that the unmatched leg appears as an outstanding payment (`reconciliation-outstanding.ts`) and record the observation in DECISION-133's residual risks.*
+
+3. **B-233 (existing): the "Waiting for the bank transfer" list.** Phase 1 recommended it and Phase 2 deferred it. Until it ships, an unmade transfer is visible only in the batch dialog's "Not yet matched" line and at the next reconciliation. Worth doing after the club has run one sweep this way; no change to its text.
+
+**Not a follow-up, but for the user to know:** Public Funds on production is currently -$16.00 (the 2026-12-21 read). The next sweep's review and confirm will therefore use the "already -$X" wording (unit-pinned, not seen live). This feature does not change those books; correcting them is a separate audited-app-path decision for the user.
+
+## Red Flags
+
+None. Nothing has to change before this ships.
+
+### What I did
+- Re-read the work-log in full, the diff stat, DECISION-133, the CLAUDE.md bullet, backlog B-233 to B-237.
+- Grepped `src` for every removed concept; read `describeSweepConfirm`, `describeFundBalanceAfter`, the audit note write and the guide's "Month ends" text against the decision.
+- Fixed the duplicated confirm sentence (2 lines plus 1 test line), one stale comment, and the DECISION-133 wording; promoted DECISION-133 and flipped the cross-reference statuses.
+
+### Outputs
+- `src/components/admin/ledger/sweep-builder-logic.ts` and `sweep-builder-logic.test.ts` (confirm copy), `src/lib/reconciliation-queries.ts` (comment), `docs/decisions.md` (DECISION-133 Resolved plus the DECISION-126 and DECISION-058 status cross-references), this work-log. Not touched: `package.json`, release notes, the backlog file (B-238 text above is for the orchestrator to file), CLAUDE.md. Nothing committed.
+
+### Open questions / handoff notes
+- Orchestrator: file B-238; run `/release-notes` at ship time (the draft is under Phase 3); `/pre-push` runs the full e2e once on the combined tree. I did not re-run Playwright after my two-line change; the only e2e line that touches the dialog text asserts "will be -$", which the amber sentence still contains.
+
+---
+
+## Orchestrator close-out (2026-12-21)
+
+- B-238 filed in `docs/backlog.md` (Soon) from the Phase 6 proposal.
+- After the Phase 6 confirm-copy change, the orchestrator re-ran the three sweep specs on :3088 (`ledger-sweep-batch-api`, `-batch-ui`, `ledger-sweep-builder`): 39 passed, 1 skipped (empty state (b), see B-238), 0 failed. `tsc` clean, lint 0 errors.
+- Not done here, by design: version bump and release notes (the draft is under Phase 3); `/pre-push` and the full serial e2e run on the combined tree at push time. Nothing pushed, no PR opened.

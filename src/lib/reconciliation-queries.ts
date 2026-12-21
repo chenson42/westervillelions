@@ -455,7 +455,8 @@ export async function getMatchForTransaction(
  * Of the given ledger transaction ids, the ones matched to a bank line in ANY
  * reconciliation session (open or closed). ONE query; an empty list makes none.
  * Used by void of an itemized sweep batch (a matched leg or copy blocks it) and
- * by the batch evaluator's `not_matched_to_deposit` flag (B-172 Increment 2a).
+ * by the sweep's in-the-bank rule (`not_in_bank`, DECISION-133), and by the
+ * detail's `bankStatus`.
  * `executor` is `db` or a transaction handle.
  */
 export async function listMatchedTransactionIds(

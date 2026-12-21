@@ -19,6 +19,10 @@ import { signInAsAdmin } from "./helpers/auth";
  * The read surfaces of an itemized sweep (B-172 Increment 2b, pass 2).
  * docs/work-log/2026-10-17-itemized-sweep-inc2b-sweep-batch-ui.md.
  *
+ * Select-and-confirm (DECISION-133): the batch dialog also shows the bank status line and,
+ * while the leg is not matched to the bank, the transfer instructions card; the guide says the
+ * money has not moved until the transfer is made and no longer mentions a board minute.
+ *
  * Covers: the register chips on the leg, the source gift and the Foundation copy
  * with Edit, Delete, Split and Move hidden and the Batch dialog open; Void of a
  * posted batch and the server's `reconciled` refusal shown in the dialog; an
@@ -103,6 +107,10 @@ async function gifts(n: number, cents: number, extra: { donorId?: string } = {})
         status: "posted",
         recordedByUserId: adminId,
         donorId: extra.donorId ?? null,
+        // A gift is sweepable only when its deposit is in the bank (DECISION-133). The legacy
+        // reconcile toggle counts, so every fixture gift is reconciled.
+        reconciled: true,
+        reconciledAt: new Date(),
       })),
     )
     .returning({ id: ledgerTransactions.id, amountCents: ledgerTransactions.amountCents });
@@ -117,8 +125,7 @@ async function sweep(ids: string[], total: number): Promise<{ legId: string; boa
       sourceBankAccountId: x.adminBankId,
       destBankAccountId: x.foundationBankId,
       sweepDate: todayIso(),
-      boardMinute: `${TAG} minute`,
-      bankAmountCents: total,
+      expectedTotalCents: total,
     },
     timeout: 120_000,
   });
@@ -250,6 +257,34 @@ test.describe("sweep batch read surfaces (Increment 2b, pass 2)", () => {
     expect((await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.id, g.ids))).length).toBe(2);
   });
 
+  test("should show the bank transfer card and 'not yet matched' on a fresh batch, and neither once the leg is cleared (live check L3, dialog half)", async () => {
+    const page = adminPage;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const g = await gifts(2, 1_150);
+    const { legId } = await sweep(g.ids, g.total);
+
+    await page.goto("/admin/ledger/activity?entity=club");
+    await page.locator(`#txn-${legId}`).getByRole("button", { name: "Batch" }).click();
+    const dialog = page.getByRole("dialog");
+    const card = dialog.getByTestId("sweep-transfer-instructions");
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await expect(dialog.getByTestId("sweep-bank-status")).toContainText("Not yet matched to a bank statement line");
+    await expect(card).toContainText(`$${(g.total / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })}`);
+    await expect(card).toContainText("Itemized sweep: 2 gifts");
+    await expect(card.getByRole("button", { name: "Copy amount" })).toBeVisible();
+    await page.setViewportSize({ width: 360, height: 800 });
+    expect(await noHorizontalScroll(page)).toBe(true);
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await db.update(ledgerTransactions).set({ reconciled: true, reconciledAt: new Date() }).where(eq(ledgerTransactions.id, legId));
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await page.locator(`#txn-${legId}`).getByRole("button", { name: "Batch" }).click();
+    await expect(page.getByRole("dialog").getByTestId("sweep-bank-status")).toContainText("Cleared on a bank statement.", { timeout: 20_000 });
+    await expect(page.getByRole("dialog").getByTestId("sweep-transfer-instructions")).toHaveCount(0);
+  });
+
   test("should select exactly a batch's copies with Match this batch and match them to one bank line", async () => {
     const page = adminPage;
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -317,6 +352,10 @@ test.describe("sweep batch read surfaces (Increment 2b, pass 2)", () => {
     await expect(page.getByRole("link", { name: "Sweeping to the Foundation" })).toBeVisible();
     const text = await page.locator("#main-content").innerText();
     expect(text).toContain("An approved batch cannot be voided");
+    expect(text.toLowerCase()).toContain("bank deposit");
+    expect(text.toLowerCase()).toContain("the money has not moved until you make the transfer");
+    expect(text).not.toContain("board-minute");
+    expect(text).not.toContain("amount that reached the bank");
     expect(text).not.toMatch(/lump sweep|one lump amount|lump amount/i);
     await page.goto("/admin/ledger/settings/categories");
     await expect(page.getByRole("heading").first()).toBeVisible({ timeout: 30_000 });

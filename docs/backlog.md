@@ -473,6 +473,10 @@ was deleted on the strength of this review alone.
 
 ## Soon
 
+- [ ] **B-238 — Measure the sweep's two unmeasured pieces.**
+  (added 2026-12-21 from `docs/work-log/2026-12-21-sweep-select-and-confirm.md` Phase 6, DECISION-133; priority: should-do, low effort)
+  The empty state "N gifts are waiting for their bank deposit to be matched" is pinned only by static-markup tests, because the shared dev database always has a ready gift; give it a deterministic e2e. After the first entries-first sweep on production, confirm in the next Club reconciliation that the unmatched leg appears as an outstanding payment (`reconciliation-outstanding.ts`) and record the observation in DECISION-133's residual risks.
+
 - [ ] **B-233 — "Waiting for the bank transfer" list on the sweep page, and an optional reminder.**
   (added 2026-12-21 from `docs/work-log/2026-12-21-sweep-select-and-confirm.md`, DECISION-133; priority: should-do, after the entries-first sweep has run once on production)
   A sweep now posts the entries before the money moves, so a batch whose leg has no row in `ledger_reconciliation_matches` is an unmade or unconfirmed transfer. List those batches (derived, no column) at the top of `/admin/ledger/sweep` with the instruction card and age, as a read export beside `listSweepCandidates`; update the page-imports pin in `ledger-sweep-consolidation.test.ts` (the page imports exactly three names today). Optional: an email nudge after N days (a notice, not a durable-claim path), and a derived `isSweepLeg` so the reconciliation picker can label the leg as a sweep (never by sniffing the memo). Until then the batch dialog's "Not yet matched" line and the outstanding-payment list at the next Club reconciliation are the backstops.

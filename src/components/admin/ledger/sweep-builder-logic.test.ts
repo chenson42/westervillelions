@@ -480,7 +480,8 @@ describe("describeSweepConfirm", () => {
       }),
       LABELS,
     );
-    expect(c.balance).toContain("-$16.00");
+    // The amber sentence carries the balance after; the plain line is not repeated.
+    expect(c.balance).toBeNull();
     expect(c.negative).toContain("-$16.00");
     expect(c.negative).toContain("Community Fund");
   });

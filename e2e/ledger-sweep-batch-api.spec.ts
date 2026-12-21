@@ -5,13 +5,17 @@ import { db } from "../src/lib/db";
 import {
   emailQueue,
   ledgerAuditLog,
+  ledgerBankLines,
   ledgerCategories,
+  ledgerReconciliationMatches,
+  ledgerReconciliationSessions,
   ledgerSettings,
   ledgerTransactions,
   roles,
   userRoles,
   users,
 } from "../src/lib/db/schema";
+import { getCandidateTransactionsForMatching } from "../src/lib/reconciliation-queries";
 import { loadXmIds, todayIso, type XmIds } from "./helpers/cross-entity-move-fixtures";
 import { signInAsAdmin } from "./helpers/auth";
 
@@ -41,6 +45,14 @@ import { signInAsAdmin } from "./helpers/auth";
  *  - the large-batch notice queues blocked to board@, carries the count and total, no
  *    approval link and no party, memo or donor (DECISION-130).
  *
+ * Select-and-confirm (DECISION-133, docs/work-log/2026-12-21-sweep-select-and-confirm.md, Phase 5):
+ *  - create takes `expectedTotalCents` (the total the page showed); a different derived total
+ *    is 409 `total_changed` and writes nothing; no amount, minute or reason is typed any more
+ *    and the three legacy keys are ignored.
+ *  - a gift is sweepable only when its bank deposit is reconciled or matched: an unmatched
+ *    gift is `not_in_bank` on preview and 409 `rows_refused` on a hand-built create.
+ *  - the leg and every copy carry a NULL `board_minute`; the audit row records the new fields.
+ *
  * Fixtures are direct DB inserts on the dev DB (`DATABASE_URL`, never prod),
  * tagged "QATEST E2E Sweep Batch"; users are example.invalid. A pending batch
  * queues approver notification emails, which are `blocked_non_production`
@@ -62,6 +74,7 @@ type UKey = keyof typeof U;
 type Who = UKey | "admin";
 const EMAILS = Object.values(U).map((u) => u.email);
 
+const SESSION_CSV = "qatest-e2e-sweep-api.csv";
 const B = "/api/admin/ledger/sweep-batches";
 const ctx = {} as Record<Who, BrowserContext>;
 const uid = {} as Record<UKey, string>;
@@ -109,6 +122,16 @@ async function cleanup(): Promise<void> {
     .from(ledgerTransactions)
     .where(and(like(ledgerTransactions.memo, `${TAG}%`), sql`${ledgerTransactions.sweepLegTxnId} is not null`));
   const legs = [...new Set([...legIds, ...copies.map((c) => c.leg).filter((v): v is string => !!v)])];
+  const sessions = await db
+    .select({ id: ledgerReconciliationSessions.id })
+    .from(ledgerReconciliationSessions)
+    .where(eq(ledgerReconciliationSessions.csvFilename, SESSION_CSV));
+  const sessionIds = sessions.map((s) => s.id);
+  if (sessionIds.length > 0) {
+    await db.delete(ledgerReconciliationMatches).where(inArray(ledgerReconciliationMatches.sessionId, sessionIds));
+    await db.delete(ledgerBankLines).where(inArray(ledgerBankLines.sessionId, sessionIds));
+    await db.delete(ledgerReconciliationSessions).where(inArray(ledgerReconciliationSessions.id, sessionIds));
+  }
   await db
     .delete(ledgerAuditLog)
     .where(and(like(ledgerAuditLog.action, "sweep_%"), gte(ledgerAuditLog.createdAt, startedAt)));
@@ -131,7 +154,18 @@ async function cleanup(): Promise<void> {
 }
 
 let seq = 0;
-async function gifts(n: number, cents: number): Promise<{ ids: string[]; total: number }> {
+type InBank = "reconciled" | "matched" | "none";
+/**
+ * Public Funds gifts. Sweepable only when the deposit is in the bank (DECISION-133), so the
+ * default is `reconciled` (the legacy toggle, which the shared predicate counts); `matched`
+ * puts each gift on a bank line in an open session; `none` is an unmatched gift.
+ */
+async function gifts(
+  n: number,
+  cents: number,
+  opts: { inBank?: InBank; date?: string } = {},
+): Promise<{ ids: string[]; total: number }> {
+  const inBank = opts.inBank ?? "reconciled";
   const rows = await db
     .insert(ledgerTransactions)
     .values(
@@ -139,7 +173,7 @@ async function gifts(n: number, cents: number): Promise<{ ids: string[]; total: 
         entityId: x.clubEntityId,
         fundId: x.activityFundId,
         bankAccountId: x.adminBankId,
-        txnDate: giftDate,
+        txnDate: opts.date ?? giftDate,
         flow: "income",
         amountCents: cents + i,
         categoryId: mirroredCategoryId,
@@ -147,19 +181,60 @@ async function gifts(n: number, cents: number): Promise<{ ids: string[]; total: 
         memo: `${TAG} gift ${seq}`,
         status: "posted",
         recordedByUserId: adminId,
+        ...(inBank === "reconciled" ? { reconciled: true, reconciledAt: new Date() } : {}),
       })),
     )
     .returning({ id: ledgerTransactions.id, amountCents: ledgerTransactions.amountCents });
-  return { ids: rows.map((r) => r.id), total: rows.reduce((s, r) => s + r.amountCents, 0) };
+  const out = { ids: rows.map((r) => r.id), total: rows.reduce((s, r) => s + r.amountCents, 0) };
+  if (inBank === "matched") await matchToOpenSession(rows);
+  return out;
 }
 
+/** One open Club reconciliation session with one bank line per gift, each matched. */
+async function matchToOpenSession(rows: { id: string; amountCents: number }[]): Promise<void> {
+  const d = new Date();
+  const p = (v: number) => String(v).padStart(2, "0");
+  const start = `${d.getFullYear()}-${p(d.getMonth() + 1)}-01`;
+  const end = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())}`;
+  const session = (
+    await db
+      .insert(ledgerReconciliationSessions)
+      .values({
+        bankAccountId: x.adminBankId,
+        statementPeriodStart: start,
+        statementPeriodEnd: end,
+        openingBalanceCents: 0,
+        closingBalanceCents: rows.reduce((t, r) => t + r.amountCents, 0),
+        status: "open",
+        csvFilename: SESSION_CSV,
+      })
+      .returning({ id: ledgerReconciliationSessions.id })
+  )[0];
+  for (const r of rows) {
+    const line = (
+      await db
+        .insert(ledgerBankLines)
+        .values({
+          sessionId: session.id,
+          bankAccountId: x.adminBankId,
+          postingDate: todayIso(),
+          description: `${TAG} deposit ${++seq}`,
+          amountCents: r.amountCents,
+          dedupeKey: `${SESSION_CSV}-${session.id}-${r.id}`,
+        })
+        .returning({ id: ledgerBankLines.id })
+    )[0];
+    await db.insert(ledgerReconciliationMatches).values({ sessionId: session.id, bankLineId: line.id, transactionId: r.id });
+  }
+}
+
+/** The one body shape the page sends: no amount, minute or reason, only the total it showed. */
 const createBody = (ids: string[], total: number, extra: Record<string, unknown> = {}) => ({
   sourceIds: ids,
   sourceBankAccountId: x.adminBankId,
   destBankAccountId: x.foundationBankId,
   sweepDate: todayIso(),
-  boardMinute: `${TAG} minute`,
-  bankAmountCents: total,
+  expectedTotalCents: total,
   ...extra,
 });
 
@@ -247,20 +322,188 @@ test.describe("sweep batch API (Increment 2a)", () => {
     expect((await call("approver", "post", `${B}/closeouts`, {})).status).toBe(403);
   });
 
-  test("should refuse a wrong typed total and write nothing", async () => {
+  test("should refuse a stale expected total with 409 total_changed and write nothing (live check L2)", async () => {
     const g = await gifts(2, 1_000);
     const res = await call("admin", "post", B, createBody(g.ids, g.total + 1));
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe("total_mismatch");
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("total_changed");
     expect(res.body.derivedCents).toBe(g.total);
-    expect(res.body.typedCents).toBe(g.total + 1);
+    expect(res.body.expectedCents).toBe(g.total + 1);
+    const written = await db.select({ id: ledgerTransactions.id }).from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids));
+    expect(written).toHaveLength(0);
+    const ok = await call("admin", "post", B, createBody(g.ids, g.total));
+    expect(ok.status, "the same gifts post once the total agrees").toBe(201);
+    legIds.push(ok.body.legId);
+  });
+
+  test("should preview an unmatched gift as not_in_bank, refuse a hand-built create with 409 rows_refused, and write nothing (live check L1)", async () => {
+    const g = await gifts(3, 1_200, { inBank: "none" });
+    const body = createBody(g.ids, g.total);
+
+    const pre = await call("admin", "post", `${B}/preview`, body);
+    expect(pre.status).toBe(200);
+    expect(pre.body.canPost).toBe(false);
+    expect(pre.body.rows.map((r: { refusal: string | null }) => r.refusal)).toEqual(["not_in_bank", "not_in_bank", "not_in_bank"]);
+
+    const res = await call("admin", "post", B, body);
+    expect([res.status, res.body.code]).toEqual([409, "rows_refused"]);
+    expect(res.body.rows).toHaveLength(3);
+    expect(res.body.rows.every((r: { code: string }) => r.code === "not_in_bank")).toBe(true);
     const written = await db.select({ id: ledgerTransactions.id }).from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids));
     expect(written).toHaveLength(0);
   });
 
+  test("should accept a gift whose deposit is matched in an open session and count it as matched, not reconciled", async () => {
+    const g = await gifts(2, 1_400, { inBank: "matched" });
+    const pre = await call("admin", "post", `${B}/preview`, createBody(g.ids, g.total));
+    expect(pre.status).toBe(200);
+    expect(pre.body.rows.every((r: { refusal: string | null }) => r.refusal === null)).toBe(true);
+    expect(pre.body.canPost).toBe(true);
+
+    const res = await call("admin", "post", B, createBody(g.ids, g.total));
+
+    expect(res.status).toBe(201);
+    legIds.push(res.body.legId);
+    const audit = (
+      await db.select().from(ledgerAuditLog).where(and(eq(ledgerAuditLog.action, "sweep_batch_created"), gte(ledgerAuditLog.createdAt, startedAt)))
+    ).map((a) => JSON.parse(a.after ?? "{}"));
+    expect(audit.find((a) => a.legId === res.body.legId)).toMatchObject({ count: 2, reconciledCount: 0, matchedOpenCount: 2 });
+  });
+
+  test("should answer a stale tab's old body (bankAmountCents and boardMinute only) with 400 invalid_amount and write nothing (live check L4)", async () => {
+    const g = await gifts(2, 1_100);
+    const stale = {
+      sourceIds: g.ids,
+      sourceBankAccountId: x.adminBankId,
+      destBankAccountId: x.foundationBankId,
+      sweepDate: todayIso(),
+      bankAmountCents: g.total,
+      boardMinute: `${TAG} minute`,
+    };
+    const res = await call("admin", "post", B, stale);
+    expect([res.status, res.body.code]).toEqual([400, "invalid_amount"]);
+    expect(await db.select().from(ledgerTransactions).where(inArray(ledgerTransactions.sweptFromTxnId, g.ids))).toHaveLength(0);
+  });
+
+  test("should ignore the three legacy keys and leave board_minute NULL on the leg and every copy (live check L4)", async () => {
+    const g = await gifts(3, 1_300);
+
+    const res = await call(
+      "admin",
+      "post",
+      B,
+      createBody(g.ids, g.total, {
+        bankAmountCents: 1,
+        boardMinute: `${TAG} legacy minute`,
+        priorYearReason: "A legacy reason that must be ignored",
+      }),
+    );
+
+    expect(res.status).toBe(201);
+    legIds.push(res.body.legId);
+    expect((await row(res.body.legId)).boardMinute).toBeNull();
+    const copies = await copiesOf(res.body.legId);
+    expect(copies).toHaveLength(3);
+    expect(copies.every((c) => c.boardMinute === null)).toBe(true);
+  });
+
+  test("should post a prior-year gift for a manager with no reason typed, and write exactly one audit row naming the actor and the new fields (live check L5)", async () => {
+    const g = await gifts(1, 1_500, { date: "2024-01-15" });
+
+    const pre = await call("admin", "post", `${B}/preview`, createBody(g.ids, g.total));
+    expect(pre.status).toBe(200);
+    expect(pre.body.canPost).toBe(true);
+    expect(pre.body.needsReason).toBeUndefined();
+    const res = await call("admin", "post", B, createBody(g.ids, g.total));
+
+    expect(res.status).toBe(201);
+    legIds.push(res.body.legId);
+    const rows = (
+      await db.select().from(ledgerAuditLog).where(and(eq(ledgerAuditLog.action, "sweep_batch_created"), gte(ledgerAuditLog.createdAt, startedAt)))
+    ).filter((a) => JSON.parse(a.after ?? "{}").legId === res.body.legId);
+    expect(rows, "exactly one created row per batch").toHaveLength(1);
+    expect(rows[0].actorUserId).toBe(adminId);
+    const after = JSON.parse(rows[0].after!);
+    expect(after).toMatchObject({
+      count: 1,
+      totalCents: g.total,
+      expectedTotalCents: g.total,
+      priorFiscalYear: true,
+      reconciledCount: 1,
+      matchedOpenCount: 0,
+    });
+    expect(after).toHaveProperty("balanceBeforeCents");
+    expect(after).toHaveProperty("balanceAfterCents");
+    expect(rows[0].details).toBe("Itemized sweep of 1 gift created.");
+  });
+
+  test("should preview the Public Funds balance before and after, warn with a signed figure below zero, and still post (live check L3, API half)", async () => {
+    const g = await gifts(2, 1_600);
+    const pre = await call("admin", "post", `${B}/preview`, createBody(g.ids, g.total));
+    expect(pre.status).toBe(200);
+    expect(pre.body.fundBalance.beforeCents - pre.body.fundBalance.afterCents).toBe(g.total);
+
+    // A posted Public Funds expense bigger than the balance plus the gifts takes it below zero.
+    const spend = Math.max(pre.body.fundBalance.beforeCents, 0) + g.total + 5_000;
+    await db.insert(ledgerTransactions).values({
+      entityId: x.clubEntityId,
+      fundId: x.activityFundId,
+      bankAccountId: x.adminBankId,
+      txnDate: giftDate,
+      flow: "expense",
+      amountCents: spend,
+      party: `${TAG} Spend`,
+      memo: `${TAG} spend`,
+      status: "posted",
+      recordedByUserId: adminId,
+    });
+    const low = await call("admin", "post", `${B}/preview`, createBody(g.ids, g.total));
+    expect(low.body.fundBalance.afterCents).toBeLessThan(0);
+    expect(low.body.warnings.some((w: { code: string }) => w.code === "exceeds_fund_balance")).toBe(true);
+    expect(low.body.canPost, "a negative balance warns, it never blocks").toBe(true);
+
+    const res = await call("admin", "post", B, createBody(g.ids, g.total));
+    expect(res.status).toBe(201);
+    legIds.push(res.body.legId);
+  });
+
+  test("should return the two account labels and the bank status on the detail, waiting then cleared, with no party, memo or donor key", async () => {
+    const g = await gifts(2, 1_650);
+    const res = await call("admin", "post", B, createBody(g.ids, g.total));
+    expect(res.status).toBe(201);
+    legIds.push(res.body.legId);
+
+    const waiting = await call("admin", "get", `${B}/${res.body.legId}`);
+    expect(waiting.status).toBe(200);
+    expect(waiting.body.bankStatus).toBe("waiting");
+    expect(typeof waiting.body.fromAccountLabel).toBe("string");
+    expect(typeof waiting.body.toAccountLabel).toBe("string");
+    expect(waiting.body.fromAccountLabel).not.toBe(waiting.body.toAccountLabel);
+    for (const k of ["party", "memo", "donor"]) expect(Object.keys(waiting.body).join()).not.toContain(k);
+    expect(waiting.body.boardMinute, "a new batch carries no minute").toBeNull();
+
+    await db.update(ledgerTransactions).set({ reconciled: true, reconciledAt: new Date() }).where(eq(ledgerTransactions.id, res.body.legId));
+    const cleared = await call("admin", "get", `${B}/${res.body.legId}`);
+    expect(cleared.body.bankStatus).toBe("cleared");
+  });
+
+  test("should list an unmatched sweep leg as a match candidate for a later Club reconciliation (live check L7)", async () => {
+    const g = await gifts(2, 1_750);
+    const res = await call("admin", "post", B, createBody(g.ids, g.total));
+    expect(res.status).toBe(201);
+    legIds.push(res.body.legId);
+
+    const candidates = await getCandidateTransactionsForMatching(x.adminBankId);
+
+    const leg = candidates.find((c) => c.id === res.body.legId);
+    expect(leg, "the leg is a candidate until it is matched to the bank transfer").toBeDefined();
+    expect(leg?.flow).toBe("expense");
+    expect(leg?.amountCents).toBe(g.total);
+  });
+
   test("should post a small batch as one leg and N copies with the designed shapes, then refuse a second claim", async () => {
     const g = await gifts(3, 1_500);
-    const pre = await call("admin", "post", `${B}/preview`, { ...createBody(g.ids, g.total), boardMinute: undefined });
+    const pre = await call("admin", "post", `${B}/preview`, createBody(g.ids, g.total));
     expect(pre.status).toBe(200);
     expect(pre.body.totalCents).toBe(g.total);
     expect(pre.body.willNotifyBoard, "a small batch is within the notice threshold").toBe(false);
@@ -408,7 +651,7 @@ test.describe("sweep batch API (Increment 2a)", () => {
   test("should post a large batch at once with leg and copies posted and unstamped, and still let a manager void it", async () => {
     const half = Math.ceil((thresholdCents + 12_345) / 2);
     const g = await gifts(2, half);
-    const pre = await call("admin", "post", `${B}/preview`, { ...createBody(g.ids, g.total), boardMinute: undefined });
+    const pre = await call("admin", "post", `${B}/preview`, createBody(g.ids, g.total));
     expect(pre.status).toBe(200);
     expect(pre.body.willNotifyBoard).toBe(true);
 
@@ -524,8 +767,7 @@ test.describe("sweep batch API (Increment 2a)", () => {
 
   test("should answer canPost false from a preview whose total exceeds INT4_MAX, and total_too_large from create", async () => {
     const g = await gifts(2, 2_000_000_000);
-    // The typed amount is optional on preview and is itself capped at INT4 by the parser
-    // (`invalid_amount`), so send a typeable amount: canPost must come from the derived total.
+    // canPost must come from the derived total; the expected total is tolerated and ignored on preview.
     const preview = await call("admin", "post", `${B}/preview`, createBody(g.ids, 1_000));
     expect(preview.status).toBe(200);
     expect(preview.body.rows.every((r: { refusal: string | null }) => r.refusal === null)).toBe(true);
@@ -547,8 +789,7 @@ test.describe("sweep batch API (Increment 2a)", () => {
     expect(detail.status).toBe(200);
     expect(detail.body.earliestGiftDate).toBe(giftDate);
     expect(detail.body.latestGiftDate).toBe(giftDate);
-    // The detail legitimately returns the typed board minute (which carries the fixture tag);
-    // what it must never carry is a gift's party or memo.
+    // The detail must never carry a gift's party or memo.
     const detailText = JSON.stringify(detail.body);
     expect(detailText).not.toContain(`${TAG} Donor`);
     expect(detailText).not.toContain(`${TAG} gift`);
@@ -568,6 +809,7 @@ test.describe("sweep batch API (Increment 2a)", () => {
     expect(n.html).not.toContain(`${TAG} Donor`);
     expect(n.html).not.toContain(`${TAG} gift`);
     expect(n.html).not.toMatch(/\/admin\/ledger\/approvals|\?txn=|Only one board approval/);
+    expect(n.html, "no fund balance figure in the notice (live check L6)").not.toMatch(/balance/i);
     // Privacy on every notice this run queued, not just this one.
     const sinceBaseline = (await db.select().from(emailQueue)).filter(
       (q) => !emailBaseline.includes(q.id) && q.subject.startsWith("Large payment recorded"),
