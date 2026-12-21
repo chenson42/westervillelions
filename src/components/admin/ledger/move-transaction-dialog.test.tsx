@@ -229,12 +229,16 @@ describe("MoveDialogBody states", () => {
     };
     const html = body({ phase: "success", result });
     expect(html).toContain("Moved to Activity Fund.");
-    expect(html).toContain("Record sweep now");
+    expect(html).toContain("Open the sweep page");
+    expect(html).toContain("matched in");
+    expect(html).toContain("bank reconciliation");
+    expect(html).not.toContain("board-minute");
+    expect(html).not.toContain("Record sweep now");
     expect(html).toContain(`href="/admin/ledger/sweep?sweep=${TXN}"`);
     expect(html).toContain(">Done<");
 
     const without = body({ phase: "success", result: { ...result, sweepSuggested: false } });
-    expect(without).not.toContain("Record sweep now");
+    expect(without).not.toContain("Open the sweep page");
     expect(without).toContain(">Done<");
   });
 });

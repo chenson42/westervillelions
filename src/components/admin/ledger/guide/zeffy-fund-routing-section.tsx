@@ -39,11 +39,12 @@ export default function ZeffyFundRoutingSection({ labels }: { labels: FundLabels
         Recording the sweep to the Foundation
       </h3>
       <p className="mt-2 text-sm text-gray-700">
-        Write the check or transfer, then record it on the <span className="font-semibold">Sweep to the
-        Foundation</span> page: tick the {labels.activity} gifts that belong with the Foundation and
-        enter the amount that reached the bank and the board-minute reference. Each gift becomes its
-        own Foundation income entry (with its original date and donor), and the club books show one
-        transfer entry for the batch.{" "}
+        Once a gift&rsquo;s bank deposit is matched in bank reconciliation, open the{" "}
+        <span className="font-semibold">Sweep to the Foundation</span> page and tick the{" "}
+        {labels.activity} gifts that belong with the Foundation. Review the total and post: nothing is
+        typed. Each gift becomes its own Foundation income entry (with its original date and donor),
+        and the club books show one transfer entry for the batch. The page then tells you which
+        transfer to make at the bank.{" "}
         <a href="#itemized-sweep" className={linkClass}>
           How a sweep works &rarr;
         </a>

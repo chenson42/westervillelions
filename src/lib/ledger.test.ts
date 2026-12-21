@@ -14,6 +14,7 @@ import {
   REIMBURSEMENT_PAYMENT_METHODS,
   REIMBURSEMENT_PAYMENT_METHOD_LABELS,
   normalizeCheckNumber,
+  bankAccountLabel,
   pickDefaultBankAccount,
   parseIsoDate,
   isBudgetLinePickValid,
@@ -3254,4 +3255,14 @@ describe("parseDollarsToCents", () => {
       expect(parseDollarsToCents(raw)).toBeNull();
     },
   );
+});
+
+describe("bankAccountLabel", () => {
+  it("prints the name and the last four", () => {
+    expect(bankAccountLabel({ name: "Club Checking", last4: "1234" })).toBe("Club Checking (…1234)");
+  });
+  it("prints just the name when the last four is null or empty", () => {
+    expect(bankAccountLabel({ name: "Club Checking", last4: null })).toBe("Club Checking");
+    expect(bankAccountLabel({ name: "Club Checking", last4: "" })).toBe("Club Checking");
+  });
 });

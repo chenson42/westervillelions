@@ -15,7 +15,8 @@
  *   1. Same fund, different bank account (any entity) — "Transfer" — the
  *      Admin Checking <-> Petty Cash cash-management case.
  *   2. Club Activity fund -> Foundation Charitable fund (cross-entity) —
- *      "Sweep" — mandatory board-minute reference.
+ *      "Sweep" — mandatory board-minute reference (superseded for itemized sweeps by
+ *      DECISION-133; the lump path is closed).
  * Every other direction is blocked with a specific policy reason so an
  * operator (or a client bypassing the UI) gets a self-correcting message,
  * not a generic "not allowed."

@@ -2608,3 +2608,12 @@ export function parseDollarsToCents(raw: string): number | null {
   if (!Number.isSafeInteger(cents) || cents > DOLLARS_INT4_MAX_CENTS) return null;
   return cents;
 }
+
+/**
+ * A bank account as people read it: `Club Checking (…1234)`, or just the name
+ * when the last four digits are unknown. The one spelling for the sweep page
+ * and the sweep batch detail (the older hand-spelled copies migrate under B-237).
+ */
+export function bankAccountLabel(account: { name: string; last4: string | null }): string {
+  return account.last4 ? `${account.name} (…${account.last4})` : account.name;
+}

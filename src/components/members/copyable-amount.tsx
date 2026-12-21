@@ -10,15 +10,20 @@ import { toast } from "sonner";
  */
 export default function CopyableAmount({
   value,
+  copyText,
   className,
 }: {
+  /** What the button shows. */
   value: string;
+  /** What is copied, when it differs from what is shown (default: `value`). */
+  copyText?: string;
   className?: string;
 }) {
+  const copied = copyText ?? value;
   async function handleClick() {
     try {
-      await navigator.clipboard.writeText(value);
-      toast.success(`Copied ${value}`);
+      await navigator.clipboard.writeText(copied);
+      toast.success(`Copied ${copied}`);
     } catch {
       toast.error("Couldn't copy — your browser may not allow clipboard access here.");
     }
@@ -29,7 +34,7 @@ export default function CopyableAmount({
       type="button"
       onClick={handleClick}
       className={`hover:bg-lions-blue/10 rounded px-1 -mx-1 transition-colors print:pointer-events-none focus:outline-none focus:ring-2 focus:ring-lions-blue ${className ?? ""}`}
-      title={`Copy ${value}`}
+      title={`Copy ${copied}`}
     >
       {value}
     </button>

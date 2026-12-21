@@ -37,6 +37,9 @@ function detail(over: Partial<SweepBatchDetail> = {}): SweepBatchDetail {
     reconciled: false,
     earliestGiftDate: "2026-09-02",
     latestGiftDate: "2026-09-28",
+    fromAccountLabel: "Club Checking (…1234)",
+    toAccountLabel: "Foundation Checking (…5678)",
+    bankStatus: "waiting",
     ...over,
   };
 }
@@ -62,6 +65,37 @@ function body(over: Partial<SweepBatchDialogBodyProps> = {}) {
 }
 const text = (html: string) =>
   html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, " ");
+
+describe("bank status and transfer instructions", () => {
+  it("waiting: the status line, the instruction card, the accounts and Copy amount", () => {
+    const html = body();
+    const t = text(html);
+    expect(t).toContain("Not yet matched to a bank statement line");
+    expect(html).toContain('data-testid="sweep-transfer-instructions"');
+    expect(t).toContain("Transfer $310.00 for 3 gifts");
+    expect(t).toContain("Club Checking (…1234)");
+    expect(t).toContain("Foundation Checking (…5678)");
+    expect(t).toContain("Copy amount");
+  });
+
+  it("matched: the status line and no card", () => {
+    const html = body({ detail: detail({ bankStatus: "matched" }) });
+    expect(text(html)).toContain("Matched to a bank statement line");
+    expect(html).not.toContain("sweep-transfer-instructions");
+  });
+
+  it("cleared: the status line and no card", () => {
+    const html = body({ detail: detail({ bankStatus: "cleared", reconciled: true }) });
+    expect(text(html)).toContain("Cleared on a bank statement.");
+    expect(html).not.toContain("sweep-transfer-instructions");
+  });
+
+  it("null (rejected or legacy pending): neither", () => {
+    const html = body({ detail: detail({ bankStatus: null, status: "rejected" }) });
+    expect(html).not.toContain("sweep-transfer-instructions");
+    expect(html).not.toContain("sweep-bank-status");
+  });
+});
 
 describe("SweepBatchDialogBody states", () => {
   it("loading shows a labelled skeleton and no summary", () => {

@@ -25,30 +25,47 @@ export default function ItemizedSweepSection({ labels }: { labels: FundLabels })
       </h3>
       <ol className="mt-2 space-y-2 text-sm text-gray-700 list-decimal pl-5">
         <li>
-          Write the check or make the transfer first. A sweep is recorded after the money moves, so its
-          date cannot be in the future (an earlier date is fine).
+          Open <span className="font-semibold">Sweep to the Foundation</span> (from the{" "}
+          {labels.activity} register, or from <span className="font-semibold">Open the sweep page</span>{" "}
+          after moving a gift). Only gifts whose bank deposit is matched or reconciled are listed; the
+          others sit under <span className="font-semibold">Held back</span> with the reason.
+        </li>
+        <li>Tick the gifts that belong with the Foundation.</li>
+        <li>
+          Choose <span className="font-semibold">Review</span>. The review shows the total (worked
+          out for you), the Foundation category each gift will land in, whether a receipt is still
+          needed, and what {labels.activity} will be after the sweep. If the sweep would take{" "}
+          {labels.activity} below zero it says so in amber; that is a warning, not a block. It also
+          flags a gift from an earlier fiscal year, a month whose statement was already sent, a gift
+          with no donor, and a gift deposited in a different bank account than the one you are
+          sweeping from.
         </li>
         <li>
-          On the {labels.activity} register choose{" "}
-          <span className="font-semibold">Sweep to the Foundation</span>, or choose{" "}
-          <span className="font-semibold">Record sweep now</span> after moving a gift. Tick the gifts
-          that went into the payment. Gifts that cannot be swept are listed under{" "}
-          <span className="font-semibold">Held back</span>, each with the reason.
-        </li>
-        <li>
-          Choose <span className="font-semibold">Review</span>. The review shows the Foundation
-          category each gift will land in, whether a receipt is still needed, and anything worth a
-          second look: a gift from an earlier fiscal year, a month whose statement was already sent, a
-          gift with no donor, or a total larger than the {labels.activity} balance.
-        </li>
-        <li>
-          Pick the two bank accounts, type the{" "}
-          <span className="font-semibold">amount that reached the bank</span> and the board-minute
-          reference, and post. The amount must equal the total of the ticked gifts to the penny; the
-          page shows the difference while you type. If it never matches, a gift is missing or extra,
-          or fees came out of the payment: fix the selection rather than the amount.
+          Choose the sweep date and the two bank accounts, then post. You are asked to confirm once.
+          No amount, board minute or reason is typed.
         </li>
       </ol>
+      <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">
+        After you post: make the transfer
+      </h3>
+      <p className="mt-2 text-sm text-gray-700">
+        The entries come first; the money has not moved until you make the transfer at your bank. When
+        the sweep posts, the page shows the transfer to make: the amount (with a{" "}
+        <span className="font-semibold">Copy amount</span> button), the From and To accounts, the date
+        and a reference. Make the transfer the same day, then match it in bank reconciliation. The same
+        instructions are in the batch window until the transfer is matched to a bank line. If the
+        transfer is never made, void the batch.
+      </p>
+
+      <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">
+        Month ends
+      </h3>
+      <p className="mt-2 text-sm text-gray-700">
+        A sweep dated in one month whose bank line clears in the next holds that month&rsquo;s
+        Statement of Financial Condition until the transfer is matched, so make the transfer the same
+        day.
+      </p>
+
       <p className="mt-3 text-sm text-gray-700">
         <span className="font-semibold">Why a gift may look unswept when its dollars are spent.</span>{" "}
         {SWEEP_FIFO_LINE} The sweep follows the gifts you tick, not the dollars, so it is the gift list
@@ -80,6 +97,9 @@ export default function ItemizedSweepSection({ labels }: { labels: FundLabels })
         <li>
           <span className="font-semibold">An approved batch cannot be voided.</span> The board has
           decided it and it is locked. Record a correcting entry on each book instead.
+        </li>
+        <li>
+          Void it if the transfer was never made or was for a different amount, then sweep again.
         </li>
         <li>
           A batch also cannot be voided once any of its entries has cleared a bank statement or is

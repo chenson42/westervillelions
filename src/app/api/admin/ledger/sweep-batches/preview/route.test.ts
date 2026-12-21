@@ -58,7 +58,6 @@ describe("body validation", () => {
     ["a duplicate id", { ...GOOD, sourceIds: [U1, U1] }, "duplicate_ids"],
     ["a bad bank account", { ...GOOD, sourceBankAccountId: "x" }, "bank_account_invalid"],
     ["an impossible date", { ...GOOD, sweepDate: "2026-02-31" }, "invalid_date"],
-    ["a bad typed amount", { ...GOOD, bankAmountCents: -5 }, "invalid_amount"],
   ])("%s is a 400 %s with no library call", async (_n, body, code) => {
     const res = await POST(req(body));
     expect(res.status).toBe(400);
@@ -87,6 +86,25 @@ describe("responses", () => {
     await POST(req({ ...GOOD, sweepDate: "2026-10-19" }));
     expect(vi.mocked(previewSweepBatch).mock.calls[1][1]).toEqual({ callerCanManage: true });
     expect(vi.mocked(previewSweepBatch).mock.calls[1][0].sweepDate).toBe("2026-10-19");
+  });
+
+  it("tolerates expectedTotalCents and the legacy keys (even garbage) and never passes them on", async () => {
+    vi.mocked(previewSweepBatch).mockResolvedValue({ ok: true, response: { rows: [] } as never });
+    const res = await POST(
+      req({ ...GOOD, expectedTotalCents: 13000, bankAmountCents: "abc", boardMinute: 5, priorYearReason: null }),
+    );
+    expect(res.status).toBe(200);
+    const [input] = vi.mocked(previewSweepBatch).mock.calls[0];
+    for (const key of ["expectedTotalCents", "bankAmountCents", "boardMinute", "priorYearReason"]) {
+      expect(Object.keys(input)).not.toContain(key);
+    }
+  });
+
+  it("the preview response body has no needsReason, typedBankAmountCents or differenceCents", async () => {
+    const response = { rows: [], totalCents: 0, count: 0, fundBalance: null };
+    vi.mocked(previewSweepBatch).mockResolvedValue({ ok: true, response: response as never });
+    const body = await (await POST(req(GOOD))).json();
+    expect(Object.keys(body)).toEqual(expect.not.arrayContaining(["needsReason", "typedBankAmountCents", "differenceCents"]));
   });
 
   it.each([

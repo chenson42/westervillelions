@@ -219,6 +219,12 @@ function cat(id: string, name: string, over: Record<string, unknown> = {}) {
 const mirrorRow = (id: string, name: string, over: Record<string, unknown> = {}) =>
   cat(id, name, { entityId: FOUNDATION, fundKind: "charitable", entityDonationsDeductible: true, ...over });
 
+/** How a swept-source fixture is confirmed in the bank (DECISION-133). Default: reconciled. */
+type BankState = "reconciled" | "session" | "matched" | "none";
+/** A source gift in an explicit bank state; `gift()` itself is neutral (void and detail fixtures). */
+const banked = (n: number, mode: BankState, over: Record<string, unknown> = {}) =>
+  gift(n, { ...over, __bank: mode });
+
 interface Scenario {
   funds?: unknown[];
   sources: unknown[];
@@ -231,6 +237,7 @@ interface Scenario {
   legCategory?: { id: string }[];
 }
 
+
 const DEFAULT_CATS = () => [
   cat(CAT_PUBLIC, "Public donations", { mirrorsCategoryId: MIRROR_PUBLIC }),
   cat(CAT_WHITE_CANE, "White Cane", { mirrorsCategoryId: MIRROR_WHITE_CANE }),
@@ -242,8 +249,23 @@ const DEFAULT_MIRRORS = () => [
 ];
 
 /** Queue every read one evaluation makes, in the order the module makes them. */
+function applyBank(rows: unknown[]): { sources: unknown[]; matched: Set<string> } {
+  const matched = new Set<string>();
+  const sources = (rows as Record<string, unknown>[]).map((raw) => {
+    const { __bank, ...row } = raw;
+    const mode = (__bank as BankState | undefined) ?? "reconciled";
+    if (mode === "reconciled") return { ...row, reconciled: true };
+    if (mode === "session") return { ...row, reconciledSessionId: U(950) };
+    if (mode === "matched") matched.add(row.id as string);
+    return row;
+  });
+  return { sources, matched };
+}
+
 function seedEvaluation(s: Scenario) {
-  st.reads.ledger_transactions.push(s.sources);
+  const { sources, matched } = applyBank(s.sources);
+  if (matched.size > 0) mocks.listMatchedTransactionIds.mockResolvedValue(matched);
+  st.reads.ledger_transactions.push(sources);
   const cats = s.categories ?? DEFAULT_CATS();
   st.reads.ledger_categories.push(cats);
   const wantsMirror = (cats as { mirrorsCategoryId: string | null; id: string }[]).some(
@@ -282,6 +304,7 @@ beforeEach(() => {
     ledger_acknowledgments: [],
     ledger_filings: [],
     ledger_entities: [],
+    ledger_bank_accounts: [],
   };
   st.wheres = [];
   st.forModes = [];
@@ -316,6 +339,7 @@ const REFUSAL_CASES: Array<[SweepRowRefusal, Scenario & { manage?: boolean }]> =
   ["dues_synced", { sources: [gift(1, { duesPaymentId: U(901) })] }],
   ["already_swept", { sources: [gift(1)], live: [U(1)] }],
   ["closed_out", { sources: [gift(1)], closeouts: [U(1)] }],
+  ["not_in_bank", { sources: [banked(1, "none")] }],
   ["no_category", { sources: [gift(1, { categoryId: null })] }],
   ["no_mirror", { sources: [gift(1, { categoryId: CAT_INTEREST })] }],
   ["mirror_inactive", { sources: [gift(1)], mirrors: [mirrorRow(MIRROR_PUBLIC, "Public donations", { isActive: false })] }],
@@ -350,7 +374,7 @@ describe("preview and execute share one evaluator", () => {
     // create, same input
     seedPreview(scenario);
     const created = await createSweepBatch(
-      { ...base, sourceIds, boardMinute: "Minute 4", bankAmountCents: 6000 },
+      { ...base, sourceIds, expectedTotalCents: 6000 },
       actor,
       NOW,
     );
@@ -391,7 +415,7 @@ describe("preview and execute share one evaluator", () => {
 
     seedPreview({ sources: [gift(1)] });
     st.insertReturns.ledger_transactions = [[{ id: U(500) }], [{ id: U(501), sourceId: U(1) }]];
-    await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(st.forModes).toEqual(["update"]);
   });
 
@@ -399,7 +423,7 @@ describe("preview and execute share one evaluator", () => {
     seedEvaluation({ sources: [gift(1)] });
     await evaluateSweepBatch(
       db,
-      { sourceIds: [U(1)], sweepDate: "2026-10-19" },
+      { sourceIds: [U(1)], sweepDate: "2026-10-19", sourceBankAccountId: SRC_BANK },
       { funds: { source: { id: SRC_FUND, entityId: CLUB, kind: "activity", name: "x", openingBalanceCents: 0 }, dest: { id: DEST_FUND, entityId: FOUNDATION, kind: "charitable", name: "y", openingBalanceCents: 0 }, labels: {} as never }, callerCanManage: false, now: NOW, lock: false },
     );
     const live = st.wheres.filter((w) => w.table === "ledger_transactions")[1];
@@ -429,7 +453,7 @@ describe("createSweepBatch", () => {
       [U(602), U(2)],
     ]);
     const r = await createSweepBatch(
-      { ...base, sourceIds: [U(2), U(1)], boardMinute: "Minute 4", bankAmountCents: 7000 },
+      { ...base, sourceIds: [U(2), U(1)], expectedTotalCents: 7000 },
       record,
       NOW,
     );
@@ -447,10 +471,10 @@ describe("createSweepBatch", () => {
       categoryId: LEG_CAT,
       amountCents: 7000,
       memo: "Itemized sweep: 2 gifts",
-      boardMinute: "Minute 4",
       status: "posted",
       recordedByUserId: ACTOR,
     });
+    expect(leg.boardMinute ?? null).toBeNull();
     expect(typeof leg.transferGroupId).toBe("string");
     expect(leg.transferGroupId).toBe(r.response.transferGroupId);
     expect(leg).not.toHaveProperty("sweptFromTxnId");
@@ -471,7 +495,7 @@ describe("createSweepBatch", () => {
       party: "Test Donor 2",
       memo: "Gift 2",
       donorId: U(5002),
-      boardMinute: "Minute 4",
+      boardMinute: null,
       status: "posted",
       recordedByUserId: ACTOR,
       sweptFromTxnId: U(2),
@@ -494,14 +518,14 @@ describe("createSweepBatch", () => {
 
   it("the leg takes no category when the Club has no Transfer to Foundation category (A1 fallback)", async () => {
     seedCreate({ sources: [gift(1)], legCategory: [] }, [[U(601), U(1)]]);
-    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(r.ok).toBe(true);
     expect((st.inserts[0].values as Record<string, unknown>).categoryId).toBeNull();
   });
 
   it("every batch posts, whatever the total: leg and copies are posted, none carries an approval stamp (DECISION-130)", async () => {
     seedCreate({ sources: [gift(1, { amountCents: 10001 })] }, [[U(601), U(1)]]);
-    const above = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 10001 }, record, NOW);
+    const above = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 10001 }, record, NOW);
     expect(above.ok).toBe(true);
     const copy = (st.inserts[1].values as Record<string, unknown>[])[0];
     expect(copy.status).toBe("posted");
@@ -515,24 +539,90 @@ describe("createSweepBatch", () => {
 
   it("preview willNotifyBoard flips exactly at threshold + 1 (an equal total does not notify)", async () => {
     seedPreview({ sources: [gift(1, { amountCents: 10000 })] });
-    const equal = await previewSweepBatch({ ...base, sourceIds: [U(1)], bankAmountCents: 10000 }, { callerCanManage: false }, NOW);
+    const equal = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
     expect(equal.ok && equal.response.willNotifyBoard).toBe(false);
     seedPreview({ sources: [gift(1, { amountCents: 10001 })] });
-    const above = await previewSweepBatch({ ...base, sourceIds: [U(1)], bankAmountCents: 10001 }, { callerCanManage: false }, NOW);
+    const above = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
     expect(above.ok && above.response.willNotifyBoard).toBe(true);
   });
 
-  it("the total is derived from the locked rows: a mismatch is a 400 naming both numbers and writes nothing", async () => {
+  it("the total is derived from the locked rows: a stale expected total is a 409 total_changed naming both numbers and writes nothing", async () => {
     seedPreview({ sources: [gift(1, { amountCents: 6000 })] });
-    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 5999 }, record, NOW);
-    expect(r).toMatchObject({ ok: false, status: 400, body: { code: "total_mismatch", derivedCents: 6000, typedCents: 5999 } });
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 5999 }, record, NOW);
+    expect(r).toMatchObject({ ok: false, status: 409, body: { code: "total_changed", derivedCents: 6000, expectedCents: 5999 } });
     expect(st.inserts).toEqual([]);
+    seedPreview({ sources: [gift(1, { amountCents: 6000 })] });
+    const higher = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6001 }, record, NOW);
+    expect(higher).toMatchObject({ ok: false, status: 409, body: { code: "total_changed" } });
+  });
+
+  it("an unmatched gift: preview says canPost false and create is a 409 rows_refused not_in_bank under FOR UPDATE, writing nothing (agreement)", async () => {
+    const scenario = { sources: [banked(1, "none")] };
+    seedPreview(scenario);
+    const p = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
+    expect(p.ok && p.response.canPost).toBe(false);
+    expect(p.ok && p.response.rows[0].refusal).toBe("not_in_bank");
+    expect(st.forModes).toEqual([]);
+
+    seedPreview(scenario);
+    const c = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
+    expect(c).toMatchObject({
+      ok: false,
+      status: 409,
+      body: { code: "rows_refused", rows: [{ sourceId: U(1), code: "not_in_bank" }] },
+    });
+    expect(st.forModes).toEqual(["update"]);
+    expect(st.inserts).toEqual([]);
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, BankState, boolean]>([
+    ["reconciled by the legacy toggle", "reconciled", true],
+    ["reconciled by a closed session", "session", true],
+    ["matched in an open session", "matched", true],
+    ["neither", "none", false],
+  ])("evaluateSweepBatch: a gift %s is %s accepted", async (_n, mode, accepted) => {
+    seedPreview({ sources: [banked(1, mode)] });
+    const p = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
+    expect(p.ok && p.response.rows[0].refusal).toBe(accepted ? null : "not_in_bank");
+    expect(p.ok && p.response.canPost).toBe(accepted);
+  });
+
+  it("lock-time: matched at preview but not under the lock is refused not_in_bank and writes nothing", async () => {
+    seedPreview({ sources: [banked(1, "matched")] });
+    const p = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
+    expect(p.ok && p.response.canPost).toBe(true);
+
+    // Between the two reads the match is removed (a session reopened and the line unmatched).
+    mocks.listMatchedTransactionIds.mockResolvedValue(new Set());
+    seedPreview({ sources: [banked(1, "none")] });
+    const c = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
+    expect(c).toMatchObject({ ok: false, status: 409, body: { code: "rows_refused", rows: [{ code: "not_in_bank" }] } });
+    expect(st.inserts).toEqual([]);
+  });
+
+  it("the leg and every copy carry board_minute NULL, even when a request cast smuggles a minute in (never read)", async () => {
+    seedCreate({ sources: [gift(1), gift(2)] }, [[U(601), U(1)], [U(602), U(2)]]);
+    const smuggled = {
+      ...base,
+      sourceIds: [U(1), U(2)],
+      expectedTotalCents: 12000,
+      boardMinute: "Minute 4",
+      priorYearReason: "Gifts held over from the last season",
+      bankAmountCents: 12000,
+    } as unknown as Parameters<typeof createSweepBatch>[0];
+    const r = await createSweepBatch(smuggled, record, NOW);
+    expect(r.ok).toBe(true);
+    expect((st.inserts[0].values as Record<string, unknown>).boardMinute ?? null).toBeNull();
+    for (const copy of st.inserts[1].values as Record<string, unknown>[]) expect(copy.boardMinute).toBeNull();
+    expect(JSON.stringify(mocks.recordLedgerAuditNote.mock.calls[0][1])).not.toContain("Minute 4");
+    expect(JSON.stringify(mocks.recordLedgerAuditNote.mock.calls[0][1])).not.toContain("held over");
   });
 
   it("a derived total above INT4_MAX is a 400 total_too_large before any insert", async () => {
     seedPreview({ sources: [gift(1, { amountCents: 2_000_000_000 }), gift(2, { amountCents: 2_000_000_000 })] });
     const r = await createSweepBatch(
-      { ...base, sourceIds: [U(1), U(2)], boardMinute: "m", bankAmountCents: 2_147_483_647 },
+      { ...base, sourceIds: [U(1), U(2)], expectedTotalCents: 2_147_483_647 },
       record,
       NOW,
     );
@@ -552,7 +642,7 @@ describe("createSweepBatch", () => {
     expect(p.response.canPost).toBe(false);
 
     seedPreview({ sources });
-    const c = await createSweepBatch({ ...base, sourceIds: [U(1), U(2)], boardMinute: "m", bankAmountCents: 1000 }, manage, NOW);
+    const c = await createSweepBatch({ ...base, sourceIds: [U(1), U(2)], expectedTotalCents: 1000 }, manage, NOW);
     expect(c).toMatchObject({ ok: false, body: { code: "total_too_large" } });
   });
 
@@ -562,36 +652,28 @@ describe("createSweepBatch", () => {
     expect(p.ok && p.response.canPost).toBe(true);
   });
 
-  it("a batch spanning two fiscal years needs a reason and posts one leg and N copies, each copy in its own year", async () => {
+  it("a batch spanning two fiscal years posts for a manage caller with no reason, one leg and N copies, each copy in its own year", async () => {
     const sources = [gift(1, { txnDate: "2025-11-10", amountCents: 3000 }), gift(2, { txnDate: "2026-10-01", amountCents: 4000 })];
-    seedPreview({ sources });
-    const noReason = await createSweepBatch({ ...base, sourceIds: [U(1), U(2)], boardMinute: "m", bankAmountCents: 7000 }, manage, NOW);
-    expect(noReason).toMatchObject({ ok: false, status: 400, body: { code: "reason_required" } });
-
     seedCreate({ sources }, [[U(601), U(1)], [U(602), U(2)]]);
-    const r = await createSweepBatch(
-      { ...base, sourceIds: [U(1), U(2)], boardMinute: "m", bankAmountCents: 7000, priorYearReason: "Gifts held over from the last season" },
-      manage,
-      NOW,
-    );
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1), U(2)], expectedTotalCents: 7000 }, manage, NOW);
     expect(r.ok).toBe(true);
     const copies = st.inserts[1].values as { txnDate: string }[];
     expect(copies.map((c) => c.txnDate)).toEqual(["2025-11-10", "2026-10-01"]);
     const note = mocks.recordLedgerAuditNote.mock.calls[0][1];
     expect(note.after.fiscalYears).toEqual([2025, 2026]);
     expect(note.after.tier).toBe("manage");
-    expect(note.details).toContain("Gifts held over from the last season");
+    expect(note.after.priorFiscalYear).toBe(true);
   });
 
   it("a record-tier caller with a prior-year gift is a 403 manage_required naming the rows", async () => {
     seedPreview({ sources: [gift(1, { txnDate: "2025-11-10" })] });
-    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(r).toMatchObject({ ok: false, status: 403, body: { code: "manage_required", rows: [{ sourceId: U(1), code: "manage_required" }] } });
   });
 
   it("a prior-year SWEEP date alone is manage tier", async () => {
     seedPreview({ sources: [gift(1, { txnDate: "2026-05-01" })] });
-    const r = await createSweepBatch({ ...base, sweepDate: "2026-06-30", sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    const r = await createSweepBatch({ ...base, sweepDate: "2026-06-30", sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(r).toMatchObject({ ok: false, status: 403, body: { code: "manage_required" } });
   });
 
@@ -604,7 +686,7 @@ describe("createSweepBatch", () => {
     ];
     // The re-read after the failed transaction sees the rival's live copy.
     seedEvaluation({ sources: [gift(1)], live: [U(1)] });
-    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(r).toMatchObject({ ok: false, status: 409, body: { code: "rows_claimed", rows: [{ sourceId: U(1), code: "already_swept" }] } });
     expect(st.rolledBack).toBe(1);
     expect(st.inserts).toEqual([]);
@@ -615,14 +697,14 @@ describe("createSweepBatch", () => {
     st.reads.ledger_categories.push([{ id: LEG_CAT }]);
     st.insertReturns.ledger_transactions = [Object.assign(new Error("boom"), { code: "XX000" })];
     await expect(
-      createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW),
+      createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW),
     ).rejects.toThrow("boom");
   });
 
   it("a short copy insert rolls the whole batch back (sentinel), it does not commit a half-written batch", async () => {
     seedCreate({ sources: [gift(1), gift(2)] }, [[U(601), U(1)]]);
     await expect(
-      createSweepBatch({ ...base, sourceIds: [U(1), U(2)], boardMinute: "m", bankAmountCents: 12000 }, record, NOW),
+      createSweepBatch({ ...base, sourceIds: [U(1), U(2)], expectedTotalCents: 12000 }, record, NOW),
     ).rejects.toThrow("copy insert count mismatch");
     expect(st.rolledBack).toBe(1);
     expect(st.inserts).toEqual([]);
@@ -630,7 +712,7 @@ describe("createSweepBatch", () => {
 
   it("writes the sweep_batch_created note inside the transaction, and a failing note rolls everything back", async () => {
     seedCreate({ sources: [gift(1)] }, [[U(601), U(1)]]);
-    const ok = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    const ok = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(ok.ok).toBe(true);
     expect(mocks.recordLedgerAuditNote).toHaveBeenCalledTimes(1);
     expect(mocks.recordLedgerAuditNote.mock.calls[0][1]).toMatchObject({
@@ -646,7 +728,7 @@ describe("createSweepBatch", () => {
     seedCreate({ sources: [gift(1)] }, [[U(601), U(1)]]);
     mocks.recordLedgerAuditNote.mockRejectedValueOnce(new Error("audit down"));
     await expect(
-      createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW),
+      createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW),
     ).rejects.toThrow("audit down");
     expect(st.rolledBack).toBe(1);
     expect(st.committed).toBe(0);
@@ -655,10 +737,39 @@ describe("createSweepBatch", () => {
     expect(mocks.notify).toHaveBeenCalledTimes(1);
   });
 
+  it("the sweep_batch_created note carries the trace that replaces the attestations, and fixed details with no request text", async () => {
+    mocks.postedFundRows.mockResolvedValue([{ id: "x", flow: "income", amountCents: 7000 }]);
+    seedCreate(
+      { sources: [banked(1, "reconciled", { amountCents: 4000 }), banked(2, "matched", { amountCents: 6000 })] },
+      [[U(601), U(1)], [U(602), U(2)]],
+    );
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1), U(2)], expectedTotalCents: 10000 }, record, NOW);
+    expect(r.ok).toBe(true);
+    const note = mocks.recordLedgerAuditNote.mock.calls[0][1];
+    expect(note.after).toEqual({
+      legId: U(500),
+      count: 2,
+      totalCents: 10000,
+      expectedTotalCents: 10000,
+      status: "posted",
+      sweepDate: "2026-10-19",
+      tier: "record",
+      priorFiscalYear: false,
+      fiscalYears: [2026],
+      sentStatementMonths: [],
+      balanceBeforeCents: 7000,
+      balanceAfterCents: -3000,
+      reconciledCount: 1,
+      matchedOpenCount: 1,
+    });
+    expect(note.details).toBe("Itemized sweep of 2 gifts created.");
+    expect(note.details).not.toContain("Prior-year reason");
+  });
+
   it("a posted batch calls the notifier once after the commit with count, total, date and funds only; the result is the response's boardNotice", async () => {
     seedCreate({ sources: [gift(1, { amountCents: 20000 })] }, [[U(601), U(1)]]);
     mocks.notify.mockResolvedValueOnce("queued");
-    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 20000 }, record, NOW);
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 20000 }, record, NOW);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.response.boardNotice).toBe("queued");
@@ -674,7 +785,7 @@ describe("createSweepBatch", () => {
   it("a failed notice does not fail or roll back the batch", async () => {
     seedCreate({ sources: [gift(1, { amountCents: 20000 })] }, [[U(601), U(1)]]);
     mocks.notify.mockResolvedValueOnce("failed");
-    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 20000 }, record, NOW);
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 20000 }, record, NOW);
     expect(r.ok && r.response.boardNotice).toBe("failed");
     expect(st.committed).toBe(1);
   });
@@ -682,14 +793,14 @@ describe("createSweepBatch", () => {
   it("refuses without opening a transaction when the direction or a bank account is wrong", async () => {
     mocks.validateBankAccountForEntity.mockResolvedValueOnce({ ok: false, status: 400, code: "bank_account_invalid", error: "x" });
     st.reads.ledger_funds.push(funds());
-    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    const r = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(r).toMatchObject({ ok: false, status: 400, body: { code: "bank_account_invalid" } });
     expect(st.committed).toBe(0);
     expect(st.rolledBack).toBe(0);
 
     // two charitable funds on the deductible entity: ambiguous destination
     st.reads.ledger_funds.push([...funds(), { ...funds()[1], id: U(112) }]);
-    const ambiguous = await createSweepBatch({ ...base, sourceIds: [U(1)], boardMinute: "m", bankAmountCents: 6000 }, record, NOW);
+    const ambiguous = await createSweepBatch({ ...base, sourceIds: [U(1)], expectedTotalCents: 6000 }, record, NOW);
     expect(ambiguous).toMatchObject({ ok: false, status: 404, body: { code: "fund_not_found" } });
   });
 
@@ -720,12 +831,11 @@ describe("isSweepClaimConflict", () => {
 // ---------------------------------------------------------------------------
 
 describe("previewSweepBatch details", () => {
-  it("flags, receipt state, warnings, tier, sent-statement months and the typed difference", async () => {
+  it("flags, receipt state, warnings, tier and sent-statement months", async () => {
     mocks.findSentStatementMonth.mockImplementation(async (_e: unknown, a: { txnDate: string }) =>
       a.txnDate.startsWith("2026-10") ? "2026-10" : null,
     );
     mocks.postedFundRows.mockResolvedValue([{ id: "x", flow: "income", amountCents: 5000 }]);
-    mocks.listMatchedTransactionIds.mockResolvedValue(new Set([U(1)]));
     seedPreview({
       sources: [
         gift(1, { amountCents: 30000, donorId: null }),
@@ -733,29 +843,29 @@ describe("previewSweepBatch details", () => {
       ],
       sent: [{ txnId: U(2), sentAt: new Date("2026-08-02T16:00:00Z") }],
     });
-    const r = await previewSweepBatch({ ...base, sourceIds: [U(1), U(2)], bankAmountCents: 35500 }, { callerCanManage: true }, NOW);
+    const r = await previewSweepBatch({ ...base, sourceIds: [U(1), U(2)] }, { callerCanManage: true }, NOW);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     const [a, b] = r.response.rows;
     expect(a.flags).toEqual(["statement_already_sent", "no_donor"]);
     expect(a.foundationReceipt).toBe("may_be_needed");
-    expect(b.flags).toEqual(["prior_fiscal_year", "receipt_already_sent", "not_matched_to_deposit"]);
+    expect(b.flags).toEqual(["prior_fiscal_year", "receipt_already_sent"]);
     expect(b.foundationReceipt).toBe("already_sent");
     expect(b.receiptSentOn).toBe("2026-08-02");
     expect(r.response.tier).toBe("manage");
-    expect(r.response.needsReason).toBe(true);
     expect(r.response.sentStatementMonths).toEqual([{ month: "2026-10", addsCents: 30000 }]);
     expect(r.response.fiscalYears).toEqual([2025, 2026]);
     expect(r.response.willNotifyBoard).toBe(true);
     expect(r.response.thresholdCents).toBe(10000);
-    expect(r.response.typedBankAmountCents).toBe(35500);
-    expect(r.response.differenceCents).toBe(500);
+    expect(r.response.fundBalance).toEqual({ beforeCents: 5000, afterCents: -30000 });
     expect(r.response.warnings).toEqual([
-      { code: "exceeds_fund_balance", fundBalanceCents: 5000 },
-      { code: "unmatched_sources", count: 1 },
+      { code: "exceeds_fund_balance", beforeCents: 5000, afterCents: -30000 },
       { code: "no_donor", count: 1 },
     ]);
     expect(r.response.canPost).toBe(true);
+    for (const gone of ["needsReason", "typedBankAmountCents", "differenceCents"]) {
+      expect(Object.keys(r.response)).not.toContain(gone);
+    }
   });
 
   it("a record-tier caller sees tier manage and cannot post a prior-year batch", async () => {
@@ -763,6 +873,68 @@ describe("previewSweepBatch details", () => {
     const r = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
     expect(r.ok && r.response.tier).toBe("manage");
     expect(r.ok && r.response.canPost).toBe(false);
+  });
+});
+
+describe("fundBalance and the exceeds_fund_balance warning", () => {
+  const preview = async (cents: number, balance: number) => {
+    mocks.postedFundRows.mockResolvedValue([{ id: "x", flow: "income", amountCents: balance }]);
+    seedPreview({ sources: [gift(1, { amountCents: cents })] });
+    const r = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
+    if (!r.ok) throw new Error("preview failed");
+    return r.response;
+  };
+
+  it("a total above the balance gives before/after and a warning carrying the same two numbers", async () => {
+    const r = await preview(91600, 90000);
+    expect(r.fundBalance).toEqual({ beforeCents: 90000, afterCents: -1600 });
+    expect(r.warnings).toContainEqual({ code: "exceeds_fund_balance", beforeCents: 90000, afterCents: -1600 });
+    expect(r.canPost).toBe(true); // a warning never blocks
+  });
+
+  it("a total equal to the balance leaves zero and warns about nothing", async () => {
+    const r = await preview(6000, 6000);
+    expect(r.fundBalance).toEqual({ beforeCents: 6000, afterCents: 0 });
+    expect(r.warnings.map((w) => w.code)).not.toContain("exceeds_fund_balance");
+  });
+
+  it("a balance already below zero warns", async () => {
+    const r = await preview(6000, -400);
+    expect(r.fundBalance).toEqual({ beforeCents: -400, afterCents: -6400 });
+    expect(r.warnings.map((w) => w.code)).toContain("exceeds_fund_balance");
+  });
+
+  it("nothing accepted: fundBalance is null and the fund rows are not read", async () => {
+    seedPreview({ sources: [banked(1, "none")] });
+    const r = await previewSweepBatch({ ...base, sourceIds: [U(1)] }, { callerCanManage: false }, NOW);
+    expect(r.ok && r.response.fundBalance).toBeNull();
+    expect(mocks.postedFundRows).not.toHaveBeenCalled();
+  });
+});
+
+describe("gift_account_differs", () => {
+  const run = async (sources: unknown[]) => {
+    seedPreview({ sources });
+    const r = await previewSweepBatch({ ...base, sourceIds: (sources as { id: string }[]).map((x) => x.id) }, { callerCanManage: false }, NOW);
+    if (!r.ok) throw new Error("preview failed");
+    return r.response;
+  };
+
+  it("counts accepted gifts on another account and on none", async () => {
+    const r = await run([gift(1), gift(2, { bankAccountId: U(999) }), gift(3, { bankAccountId: null }), gift(4, { bankAccountId: U(998) })]);
+    expect(r.warnings).toContainEqual({ code: "gift_account_differs", differentCount: 2, noAccountCount: 1 });
+  });
+
+  it("no warning when every gift sits on the chosen account, and it never changes canPost", async () => {
+    const same = await run([gift(1), gift(2)]);
+    expect(same.warnings.map((w) => w.code)).not.toContain("gift_account_differs");
+    const differs = await run([gift(1, { bankAccountId: U(999) })]);
+    expect(differs.canPost).toBe(true);
+  });
+
+  it("a refused row does not count toward the warning", async () => {
+    const r = await run([banked(1, "none", { bankAccountId: U(999) })]);
+    expect(r.warnings.map((w) => w.code)).not.toContain("gift_account_differs");
   });
 });
 
@@ -794,7 +966,7 @@ describe("listSweepCandidates", () => {
 
     // The candidate list over the same rows.
     st.reads.ledger_funds.push(funds());
-    st.reads.ledger_transactions.push(sources); // the candidate rows
+    st.reads.ledger_transactions.push(applyBank(sources).sources); // the candidate rows
     st.reads.ledger_transactions.push([{ sourceId: U(77) }]); // sources a pending batch holds
     st.reads.ledger_categories.push(DEFAULT_CATS());
     st.reads.ledger_categories.push(DEFAULT_MIRRORS());
@@ -814,6 +986,34 @@ describe("listSweepCandidates", () => {
     );
     expect(candidates.inPendingBatch).toEqual([U(77)]);
     expect(candidates.eligible[0]).toMatchObject({ foundationCategoryName: "Public donations", hasDonor: true });
+  });
+
+  it("the same five bank states give the same verdict from the candidate list and the evaluator", async () => {
+    const sources = [banked(1, "reconciled"), banked(2, "session"), banked(3, "matched"), banked(4, "none"), banked(5, "none", { categoryId: CAT_WHITE_CANE })];
+    seedPreview({ sources });
+    const preview = await previewSweepBatch({ ...base, sourceIds: sources.map((x) => x.id) }, { callerCanManage: true }, NOW);
+    if (!preview.ok) throw new Error("preview failed");
+
+    const { sources: banked5, matched } = applyBank(sources);
+    mocks.listMatchedTransactionIds.mockResolvedValue(matched);
+    st.reads.ledger_funds.push(funds());
+    st.reads.ledger_transactions.push(banked5, []);
+    st.reads.ledger_categories.push(DEFAULT_CATS(), DEFAULT_MIRRORS());
+    st.reads.ledger_transactions.push([]);
+    st.reads.ledger_sweep_closeouts.push([]);
+    st.reads.ledger_acknowledgments.push([]);
+    st.reads.ledger_filings.push([]);
+    const candidates = await listSweepCandidates(db, { now: NOW, sweepDate: "2026-10-19" });
+
+    expect(candidates.eligible.map((c) => c.sourceId).sort()).toEqual([U(1), U(2), U(3)]);
+    expect(candidates.heldBack.map((h) => [h.row.sourceId, h.refusal]).sort()).toEqual([
+      [U(4), "not_in_bank"],
+      [U(5), "not_in_bank"],
+    ]);
+    for (const row of preview.response.rows) {
+      const held = candidates.heldBack.find((h) => h.row.sourceId === row.sourceId);
+      expect(held?.refusal ?? null).toBe(row.refusal);
+    }
   });
 
   it("returns empty lists when the funds cannot be resolved", async () => {
@@ -1039,6 +1239,9 @@ describe("getSweepBatchDetail", () => {
       reconciled: false,
       earliestGiftDate: "2025-11-10",
       latestGiftDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      fromAccountLabel: null,
+      toAccountLabel: null,
+      bankStatus: null,
     });
     expect(JSON.stringify(d)).not.toMatch(/party|memo|donor|Test Donor/i);
   });
@@ -1081,9 +1284,72 @@ describe("getSweepBatchDetail gift-date span (B8)", () => {
     const one = await getSweepBatchDetail(db, LEGID);
     expect(one).toMatchObject({ earliestGiftDate: "2026-09-09", latestGiftDate: "2026-09-09" });
     expect(Object.keys(one ?? {}).sort()).toEqual([
-      "approved", "boardMinute", "byCategory", "count", "earliestGiftDate", "fiscalYears", "latestGiftDate",
-      "legId", "reconciled", "recordedBy", "status", "sweepDate", "totalCents",
+      "approved", "bankStatus", "boardMinute", "byCategory", "count", "earliestGiftDate", "fiscalYears",
+      "fromAccountLabel", "latestGiftDate", "legId", "reconciled", "recordedBy", "status", "sweepDate",
+      "toAccountLabel", "totalCents",
     ]);
+  });
+});
+
+describe("getSweepBatchDetail bank status and account labels", () => {
+  const LEGID = U(500);
+  const read = (
+    legOver: Record<string, unknown> = {},
+    copyOver: Record<string, unknown> = {},
+    accounts: unknown[] = [
+      { id: SRC_BANK, name: "Club Checking", last4: "1234" },
+      { id: DEST_BANK, name: "Foundation Checking", last4: null },
+    ],
+  ) => {
+    st.reads.ledger_transactions.push([
+      gift(500, { id: LEGID, flow: "expense", bankAccountId: SRC_BANK, txnDate: "2026-10-19", status: "posted", ...legOver }),
+    ]);
+    st.reads.ledger_transactions.push([
+      gift(601, { sweepLegTxnId: LEGID, bankAccountId: DEST_BANK, categoryId: MIRROR_PUBLIC, ...copyOver }),
+    ]);
+    st.reads.ledger_categories.push([{ id: MIRROR_PUBLIC, name: "Public donations" }]);
+    st.reads.ledger_bank_accounts = [accounts];
+    (st.reads as Record<string, unknown[]>).users = [[{ name: "Pat Treasurer" }]];
+  };
+
+  it("waiting: posted leg, not reconciled, not matched", async () => {
+    read();
+    const d = await getSweepBatchDetail(db, LEGID);
+    expect(d?.bankStatus).toBe("waiting");
+    expect(d?.fromAccountLabel).toBe("Club Checking (…1234)");
+    expect(d?.toAccountLabel).toBe("Foundation Checking");
+  });
+
+  it("matched: the leg has a match row", async () => {
+    read();
+    mocks.listMatchedTransactionIds.mockResolvedValue(new Set([LEGID]));
+    expect((await getSweepBatchDetail(db, LEGID))?.bankStatus).toBe("matched");
+  });
+
+  it("cleared: the leg is reconciled by the legacy toggle, and separately by a closed session", async () => {
+    read({ reconciled: true });
+    expect((await getSweepBatchDetail(db, LEGID))?.bankStatus).toBe("cleared");
+    read({ reconciledSessionId: U(950) });
+    expect((await getSweepBatchDetail(db, LEGID))?.bankStatus).toBe("cleared");
+  });
+
+  it("null for a rejected leg and a legacy pending leg", async () => {
+    read({ status: "rejected" });
+    expect((await getSweepBatchDetail(db, LEGID))?.bankStatus).toBeNull();
+    read({ status: "pending" });
+    expect((await getSweepBatchDetail(db, LEGID))?.bankStatus).toBeNull();
+  });
+
+  it("leg only: reconciled copies with an unmatched leg still read waiting", async () => {
+    read({}, { reconciled: true });
+    expect((await getSweepBatchDetail(db, LEGID))?.bankStatus).toBe("waiting");
+  });
+
+  it("a row with no bank account has a null label", async () => {
+    read({ bankAccountId: null }, { bankAccountId: null }, []);
+    const d = await getSweepBatchDetail(db, LEGID);
+    expect(d?.fromAccountLabel).toBeNull();
+    expect(d?.toAccountLabel).toBeNull();
   });
 });
 

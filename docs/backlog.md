@@ -473,6 +473,26 @@ was deleted on the strength of this review alone.
 
 ## Soon
 
+- [ ] **B-233 — "Waiting for the bank transfer" list on the sweep page, and an optional reminder.**
+  (added 2026-12-21 from `docs/work-log/2026-12-21-sweep-select-and-confirm.md`, DECISION-133; priority: should-do, after the entries-first sweep has run once on production)
+  A sweep now posts the entries before the money moves, so a batch whose leg has no row in `ledger_reconciliation_matches` is an unmade or unconfirmed transfer. List those batches (derived, no column) at the top of `/admin/ledger/sweep` with the instruction card and age, as a read export beside `listSweepCandidates`; update the page-imports pin in `ledger-sweep-consolidation.test.ts` (the page imports exactly three names today). Optional: an email nudge after N days (a notice, not a durable-claim path), and a derived `isSweepLeg` so the reconciliation picker can label the leg as a sweep (never by sniffing the memo). Until then the batch dialog's "Not yet matched" line and the outstanding-payment list at the next Club reconciliation are the backstops.
+
+- [ ] **B-234 — Default the sweep's From account from the selected gifts, and refuse a mismatch.**
+  (added 2026-12-21 from the same work-log; priority: nice-to-have)
+  This increment only warns (`gift_account_differs`) when selected gifts were deposited in a different Club bank account than the one the leg posts on, or have none. Default the From account to the gifts' common account and, if the treasurer wants it, refuse a mismatch rather than warn.
+
+- [ ] **B-235 — Second non-blocking warning when the sweep leg would take the From bank account's book balance below zero.**
+  (added 2026-12-21 from the same work-log; priority: nice-to-have)
+  The new flow tells the treasurer to move real cash, so a leg that overdraws the account's book balance is worth a line in the review (`accountBookBalance()` in `ledger-fund-move-preview.ts` exists). Same shape as the Public Funds warning: figures in the payload, signed, never recomputed in the UI.
+
+- [ ] **B-236 — Remove `LEGACY_IGNORED_KEYS` from the sweep parsers one release after this ships.**
+  (added 2026-12-21 from the same work-log; priority: must-do, small, with the release after the one that ships DECISION-133)
+  `bankAmountCents`, `boardMinute` and `priorYearReason` are accepted and ignored by `parseSweepPreviewBody` and `parseSweepCreateBody` so a browser tab open across the deploy gets a clear 400 `invalid_amount` instead of `invalid_body`. Delete the constant, its allow-list entries and the three tests that pin it; the consolidation scan then loses its one carrier exception.
+
+- [ ] **B-237 — Use `bankAccountLabel()` in the four other hand-spelled bank-account labels.**
+  (added 2026-12-21 from the same work-log; priority: nice-to-have, no behaviour change)
+  `bankAccountLabel()` in `src/lib/ledger.ts` (added by the sweep change) replaces the `name (…last4)` template in the sweep page and `getSweepBatchDetail`. Migrate `new-reconciliation-session-form.tsx` and the three spellings in `transaction-form.tsx`.
+
 - [x] **B-210 — Santa's Workshop: copy scenes into another session.** (shipped v1.102.0; storyline preview skipped)
   (added 2026-11-04 from `docs/work-log/2026-11-04-group-photo-scenes.md` Phase 6; priority: should-do, **before Dec 14**)
   Slice B of the scenes feature (DECISION-128). A "Copy scenes from another session" control on the Scenes card (title, caption, order; only into a session with no scenes), written by `scene-admin.ts` (the only writer of `sw_scenes`), and an "Include the N scenes" checkbox on Clone session (DECISION-129) calling the same `copyScenes(tx, …)` inside the clone transaction; the clone source scan that forbids scene imports changes in the same PR. Optional: a storyline preview. Until this ships, scenes rehearsed on the practice session are retyped into the real one.

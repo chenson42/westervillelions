@@ -10,6 +10,11 @@
  * GIFT date, the source's mirror category). There is no batch table and no
  * Foundation credit row. The server half is ./ledger-sweep-batch.ts.
  *
+ * DECISION-133: a sweep is recorded entries-first from bank-confirmed gifts
+ * (reconciled or matched). No typed bank amount, no board minute and no
+ * prior-year reason: the total is derived and guarded by the client-sent
+ * `expectedTotalCents`, and legs and copies carry `board_minute` NULL.
+ *
  * Fund display names are never typed here: copy is a function of `FundLabels`
  * (DECISION-127; fund-name-literal-scan.test.ts bans the literals).
  */
@@ -17,13 +22,12 @@
 import { isUuid } from "@/lib/utils";
 import { currentFiscalYear, getFiscalYear } from "@/lib/fiscal-year";
 import { ACK_MIN_CENTS, parseIsoDate } from "@/lib/ledger";
-import { BOARD_MINUTE_MAX_LEN } from "@/lib/ledger-approval";
 import type { BoardNoticeResult } from "@/lib/ledger-board-notice";
 import { checkCategoryMirror } from "@/lib/ledger-category-mirror";
 import { REASON_LIMITS, normalizeCorrectionReason } from "@/lib/ledger-correction";
 import { DEFAULT_FUND_LABELS, type FundLabels } from "@/lib/ledger-fund-labels";
 
-export { REASON_LIMITS, BOARD_MINUTE_MAX_LEN };
+export { REASON_LIMITS };
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -57,6 +61,7 @@ export const SWEEP_ROW_REFUSALS = [
   "dues_synced",
   "already_swept",
   "closed_out",
+  "not_in_bank",
   "no_category",
   "no_mirror",
   "mirror_inactive",
@@ -72,14 +77,13 @@ export type SweepRowFlag =
   | "prior_fiscal_year"
   | "statement_already_sent"
   | "receipt_already_sent"
-  | "no_donor"
-  | "not_matched_to_deposit";
+  | "no_donor";
 
 /** Batch-level notes that never block. */
 export type SweepWarning =
-  | { code: "exceeds_fund_balance"; fundBalanceCents: number }
-  | { code: "unmatched_sources"; count: number }
-  | { code: "no_donor"; count: number };
+  | { code: "exceeds_fund_balance"; beforeCents: number; afterCents: number }
+  | { code: "no_donor"; count: number }
+  | { code: "gift_account_differs"; differentCount: number; noAccountCount: number };
 
 export type SweepErrorCode =
   | "invalid_body"
@@ -90,7 +94,6 @@ export type SweepErrorCode =
   | "invalid_date"
   | "future_date"
   | "invalid_amount"
-  | "minute_required"
   | "reason_required"
   | "bank_account_invalid"
   | "fund_not_found"
@@ -98,7 +101,7 @@ export type SweepErrorCode =
   | "manage_required"
   | "rows_refused"
   | "rows_claimed"
-  | "total_mismatch"
+  | "total_changed"
   | "total_too_large"
   /** The lump Transfer/Sweep route answers this (Increment 2b): a sweep is an itemized batch. */
   | "use_sweep_batch";
@@ -135,16 +138,25 @@ export interface SweepPreviewRequest {
   destBankAccountId: string;
   /** YYYY-MM-DD; defaults to the Eastern date. */
   sweepDate?: string;
-  /** What the treasurer sees in the bank; compared with the derived total. */
-  bankAmountCents?: number;
 }
 
 export interface SweepBatchCreateRequest extends SweepPreviewRequest {
-  boardMinute: string;
-  bankAmountCents: number;
-  /** Required when the batch is `manage` tier (a prior-year gift or sweep date). */
-  priorYearReason?: string;
+  /**
+   * The `totalCents` of the latest preview, i.e. the figure the page displayed
+   * (typed by nobody). Create answers 409 `total_changed` when the locked rows
+   * now sum differently (DECISION-133).
+   */
+  expectedTotalCents: number;
 }
+
+/**
+ * Request keys a stale browser tab may still send after the typed amount, the
+ * board minute and the prior-year reason were removed (DECISION-133). Accepted
+ * by both parsers so the tab gets a clear 400 instead of `invalid_body`; never
+ * read, never validated, never persisted, never echoed. Remove one release
+ * after this ships (B-236).
+ */
+export const LEGACY_IGNORED_KEYS = ["bankAmountCents", "boardMinute", "priorYearReason"] as const;
 
 export type FoundationReceiptState = "may_be_needed" | "not_needed" | "already_sent";
 
@@ -170,16 +182,17 @@ export interface SweepPreviewResponse {
   totalCents: number;
   count: number;
   tier: "record" | "manage";
-  needsReason: boolean;
   /** True when the total is more than the notice threshold: create emails the board (DECISION-130). */
   willNotifyBoard: boolean;
   thresholdCents: number;
   fiscalYears: number[];
   sentStatementMonths: { month: string; addsCents: number }[];
   warnings: SweepWarning[];
-  typedBankAmountCents: number | null;
-  /** Typed minus derived; null when no amount was typed. */
-  differenceCents: number | null;
+  /**
+   * The Public Funds posted balance before and after this sweep; null when
+   * nothing is accepted. Only the evaluator decides `afterCents < 0`.
+   */
+  fundBalance: { beforeCents: number; afterCents: number } | null;
   canPost: boolean;
 }
 
@@ -198,8 +211,11 @@ export interface SweepErrorBody {
   code: SweepErrorCode;
   rows?: { sourceId: string; code: SweepRowRefusal }[];
   derivedCents?: number;
-  typedCents?: number;
+  expectedCents?: number;
 }
+
+/** Where the leg's bank transfer stands (leg only; the copies are the Foundation side). */
+export type SweepBankStatus = "waiting" | "matched" | "cleared";
 
 /** No party, memo or donor field, ever: every viewer of a batch may read it. */
 export interface SweepBatchDetail {
@@ -217,6 +233,12 @@ export interface SweepBatchDetail {
   /** Oldest and newest GIFT date among the copies (B8); never a party, memo or donor. */
   earliestGiftDate: string;
   latestGiftDate: string;
+  /** The leg's bank account, as `Name (…1234)`; null when the leg has none. */
+  fromAccountLabel: string | null;
+  /** The copies' bank account; null when they have none. */
+  toAccountLabel: string | null;
+  /** Null unless the leg is posted. */
+  bankStatus: SweepBankStatus | null;
 }
 
 export interface SweepVoidResponse {
@@ -322,21 +344,22 @@ const PREVIEW_KEYS = [
   "sourceBankAccountId",
   "destBankAccountId",
   "sweepDate",
-  "bankAmountCents",
+  "expectedTotalCents",
+  ...LEGACY_IGNORED_KEYS,
 ] as const;
-const CREATE_KEYS = [...PREVIEW_KEYS, "boardMinute", "priorYearReason"] as const;
 
 /**
  * Validate a preview body. `defaultSweepDate` (the Eastern date) is used when
- * `sweepDate` is absent. Create-only keys are tolerated so a builder can post
- * the same object to both routes; any other key is `invalid_body`.
+ * `sweepDate` is absent. `expectedTotalCents` and the legacy keys are tolerated
+ * (never read) so a builder can post the same object to both routes; any other
+ * key is `invalid_body`.
  */
 export function parseSweepPreviewBody(
   body: unknown,
   defaultSweepDate: string,
 ): { ok: true; value: SweepPreviewRequest & { sweepDate: string } } | SweepParseFailure {
   if (!isPlainObject(body)) return failure("invalid_body");
-  if (Object.keys(body).some((k) => !(CREATE_KEYS as readonly string[]).includes(k))) {
+  if (Object.keys(body).some((k) => !(PREVIEW_KEYS as readonly string[]).includes(k))) {
     return failure("invalid_body");
   }
   const ids = parseSourceIds(body.sourceIds);
@@ -349,8 +372,9 @@ export function parseSweepPreviewBody(
   if (body.sweepDate !== undefined && body.sweepDate !== null) {
     const parsed = parseIsoDate(body.sweepDate);
     if (!parsed) return failure("invalid_date");
-    // B5: a sweep is recorded after the money moves. `defaultSweepDate` is the
-    // Eastern date, so preview and create refuse identically.
+    // B5: the entries are booked on the sweep date (today, or an earlier day
+    // for money that already moved). `defaultSweepDate` is the Eastern date, so
+    // preview and create refuse identically.
     if (parsed > defaultSweepDate) return failure("future_date");
     sweepDate = parsed;
   }
@@ -360,15 +384,10 @@ export function parseSweepPreviewBody(
     destBankAccountId: body.destBankAccountId as string,
     sweepDate,
   };
-  if (body.bankAmountCents !== undefined && body.bankAmountCents !== null) {
-    const amount = parseAmount(body.bankAmountCents);
-    if (!amount.ok) return amount;
-    value.bankAmountCents = amount.value;
-  }
   return { ok: true, value };
 }
 
-/** Validate a create body: the preview fields plus the minute (required) and the typed amount (required). */
+/** Validate a create body: the preview fields plus the displayed total (required). */
 export function parseSweepCreateBody(
   body: unknown,
   defaultSweepDate: string,
@@ -376,27 +395,9 @@ export function parseSweepCreateBody(
   const base = parseSweepPreviewBody(body, defaultSweepDate);
   if (!base.ok) return base;
   const record = body as Record<string, unknown>;
-  if (typeof record.boardMinute !== "string" || !record.boardMinute.trim()) {
-    return failure("minute_required");
-  }
-  if (record.bankAmountCents === undefined || record.bankAmountCents === null) {
-    return failure("invalid_amount");
-  }
-  const value: SweepBatchCreateRequest & { sweepDate: string } = {
-    ...base.value,
-    bankAmountCents: base.value.bankAmountCents as number,
-    boardMinute: record.boardMinute.trim().slice(0, BOARD_MINUTE_MAX_LEN),
-  };
-  const rawReason = record.priorYearReason;
-  if (rawReason !== undefined && rawReason !== null) {
-    if (typeof rawReason !== "string") return failure("reason_required");
-    if (rawReason.trim() !== "") {
-      const reason = normalizeCorrectionReason(rawReason);
-      if (!reason.ok) return failure("reason_required", DEFAULT_FUND_LABELS, reason.error);
-      value.priorYearReason = reason.value;
-    }
-  }
-  return { ok: true, value };
+  const expected = parseAmount(record.expectedTotalCents);
+  if (!expected.ok) return expected;
+  return { ok: true, value: { ...base.value, expectedTotalCents: expected.value } };
 }
 
 /** Validate a closeout body. Duplicate ids are collapsed, not refused. */
@@ -471,13 +472,22 @@ export function sweepDateIsPriorYear(sweepDate: string, now: Date): boolean {
   return dateFiscalYear(sweepDate) < currentFiscalYear(now);
 }
 
-/** Derived total versus the typed bank amount. Overflow first: the column is an `integer`. */
-export function checkSweepTotal(
+/** The derived total fits the `integer` column. The one spelling of the bound. */
+export function sweepTotalFits(derivedCents: number): boolean {
+  return derivedCents <= SWEEP_INT4_MAX;
+}
+
+/**
+ * Derived total versus the total the page displayed. Overflow first: the
+ * column is an `integer`, so an unsaveable total is `total_too_large` even when
+ * the expected figure equals it.
+ */
+export function checkExpectedTotal(
   derivedCents: number,
-  typedCents: number,
-): { ok: true } | { ok: false; code: "total_too_large" | "total_mismatch" } {
-  if (derivedCents > SWEEP_INT4_MAX) return { ok: false, code: "total_too_large" };
-  if (derivedCents !== typedCents) return { ok: false, code: "total_mismatch" };
+  expectedCents: number,
+): { ok: true } | { ok: false; code: "total_too_large" | "total_changed" } {
+  if (!sweepTotalFits(derivedCents)) return { ok: false, code: "total_too_large" };
+  if (derivedCents !== expectedCents) return { ok: false, code: "total_changed" };
   return { ok: true };
 }
 
@@ -527,6 +537,8 @@ export interface SweepClassifyInput {
   /** A non-rejected copy already claims this gift. */
   hasLiveCopy: boolean;
   closedOut: boolean;
+  /** The deposit is confirmed: reconciled (either mark) or matched to a bank line. */
+  inBank: boolean;
 }
 
 export interface SweepClassifyContext {
@@ -556,6 +568,7 @@ export function classifySweepRow(
   if (source.duesPaymentId !== null) return "dues_synced";
   if (input.hasLiveCopy) return "already_swept";
   if (input.closedOut) return "closed_out";
+  if (!input.inBank) return "not_in_bank";
   if (source.categoryId === null || !category) return "no_category";
   if (category.mirrorsCategoryId === null) return "no_mirror";
   if (!mirror) return "mirror_invalid";
@@ -621,7 +634,6 @@ export interface SweepCopyContext {
   foundationEntityId: string;
   foundationFundId: string;
   destBankAccountId: string;
-  boardMinute: string;
   status: "posted";
   recordedByUserId: string;
 }
@@ -640,7 +652,8 @@ export interface SweepCopyValues {
   beneficiaryCause: string | null;
   paymentMethod: string | null;
   donorId: string | null;
-  boardMinute: string;
+  /** Always null: a sweep carries no board minute (DECISION-133). */
+  boardMinute: null;
   status: "posted";
   recordedByUserId: string;
   sweptFromTxnId: string;
@@ -651,8 +664,8 @@ export interface SweepCopyValues {
 /**
  * Build one copy. CARRIED: amount, party, memo, beneficiary cause, payment
  * method, donor, and the GIFT date. SET: the Foundation entity, fund, the
- * destination bank account, the mirror target as category, the batch's minute,
- * status and recorder, and BOTH pointers; `transferGroupId` is null (a copy is
+ * destination bank account, the mirror target as category, status and
+ * recorder (no board minute), and BOTH pointers; `transferGroupId` is null (a copy is
  * not part of a pair). NOT CARRIED: check number, receipt key and waiver trio,
  * public note, budget line, dues payment, reconciliation fields, approval
  * stamps (a copy is never `approved_at`).
@@ -675,7 +688,7 @@ export function buildSweepCopy(
     beneficiaryCause: source.beneficiaryCause,
     paymentMethod: source.paymentMethod,
     donorId: source.donorId,
-    boardMinute: ctx.boardMinute,
+    boardMinute: null,
     status: ctx.status,
     recordedByUserId: ctx.recordedByUserId,
     sweptFromTxnId: source.id,
@@ -697,6 +710,8 @@ export const SWEEP_ROW_REFUSAL_COPY: Record<SweepRowRefusal, (labels: FundLabels
   dues_synced: () => "This entry was posted from dues. It is not a gift to sweep.",
   already_swept: () => "This gift is already in a sweep batch.",
   closed_out: () => "This gift was marked as already handled. Unmark it first to sweep it.",
+  not_in_bank: () =>
+    "This gift's bank deposit is not matched yet. Match it in bank reconciliation, or set its bank account on the entry first, then sweep it.",
   no_category: () => "This gift has no category. Set a category on the entry first.",
   no_mirror: () =>
     "This gift's category has no Foundation counterpart. Set one on the category screen first.",
@@ -718,9 +733,9 @@ export const SWEEP_ERROR_COPY: Record<SweepErrorCode, (labels: FundLabels) => st
   batch_too_large: () => `A batch can hold at most ${SWEEP_BATCH_MAX} gifts. Split it into more than one batch.`,
   duplicate_ids: () => "The same gift was selected twice.",
   invalid_date: () => "The sweep date must be a real date in YYYY-MM-DD form.",
-  future_date: () => "A sweep is recorded after the money moves, so its date cannot be in the future.",
-  invalid_amount: () => "Enter the amount that reached the bank as a positive number of cents.",
-  minute_required: () => "A board-minute reference is required for a sweep.",
+  future_date: () =>
+    "The sweep date cannot be in the future. The entries are booked on this date, so use today or an earlier day.",
+  invalid_amount: () => "The total on this page is out of date. Reload the sweep page and review it again.",
   reason_required: () =>
     `A reason of ${REASON_LIMITS.min} to ${REASON_LIMITS.max} characters is required. Do not type a donor's name.`,
   bank_account_invalid: () => "Select an active bank account for each side of the sweep.",
@@ -731,7 +746,7 @@ export const SWEEP_ERROR_COPY: Record<SweepErrorCode, (labels: FundLabels) => st
   rows_refused: () => "Some selected gifts cannot be swept. Nothing was recorded.",
   rows_claimed: () =>
     "Some selected gifts are already in another sweep batch. Nothing was recorded; refresh the list.",
-  total_mismatch: () => "The amount that reached the bank does not equal the total of the selected gifts.",
+  total_changed: () => "The gifts now total a different amount than the one you reviewed. Review the sweep again.",
   total_too_large: () => "The total of the selected gifts is too large for one batch. Split it.",
   use_sweep_batch: () => "A sweep to the Foundation is recorded as an itemized batch, not a single amount.",
 };
@@ -832,11 +847,13 @@ export function sweepBatchNextStep(state: SweepBatchState): string {
   }
 }
 
-function moneyText(cents: number): string {
-  return `$${(Math.abs(cents) / 100).toLocaleString("en-US", {
+/** Signed dollars: `-$16.00`, `$0.00`, `$12,345.67`. The one money formatter for sweep copy. */
+export function formatSweepMoney(cents: number): string {
+  const text = (Math.abs(cents) / 100).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })}`;
+  });
+  return `${cents < 0 ? "-" : ""}$${text}`;
 }
 
 const MONTH_NAMES = [
@@ -844,7 +861,7 @@ const MONTH_NAMES = [
   "July", "August", "September", "October", "November", "December",
 ] as const;
 
-function longDate(isoDate: string): string {
+export function longDate(isoDate: string): string {
   const [y, m, d] = isoDate.split("-").map(Number);
   return `${MONTH_NAMES[(m ?? 1) - 1]} ${d}, ${y}`;
 }
@@ -877,22 +894,49 @@ export function sweepChipLabel(badge: SweepRowBadge, labels: FundLabels): string
 // ---------------------------------------------------------------------------
 
 export const SWEEP_ROW_FLAG_COPY: Record<SweepRowFlag, (labels: FundLabels) => string> = {
-  prior_fiscal_year: () => "From an earlier fiscal year. Posting needs the Manage Ledger permission and a reason.",
+  prior_fiscal_year: () => "From an earlier fiscal year. Posting needs the Manage Ledger permission.",
   statement_already_sent: () =>
     "A monthly statement for this gift's month was already sent. Adding it changes that month's figures.",
   receipt_already_sent: () => "A receipt for this gift was already sent, so the Foundation will not send another.",
   no_donor: () => "No donor is recorded for this gift, so the Foundation's donor history will not show it.",
-  not_matched_to_deposit: (l) => `This gift is not matched to a bank deposit in ${l.activity} yet.`,
 };
+
+function plural(n: number, one: string, many: string): string {
+  return n === 1 ? one : many;
+}
+
+/** The sentence the amber alert prints (and the confirm dialog repeats) for a negative balance. */
+function fundBalanceSentence(
+  fb: { beforeCents: number; afterCents: number },
+  labels: FundLabels,
+): string {
+  const total = fb.beforeCents - fb.afterCents;
+  if (fb.beforeCents < 0) {
+    return `${labels.activity} is already ${formatSweepMoney(fb.beforeCents)}. This sweep is ${formatSweepMoney(total)}. After it, ${labels.activity} will be ${formatSweepMoney(fb.afterCents)}.`;
+  }
+  return `${labels.activity} is ${formatSweepMoney(fb.beforeCents)}. This sweep is ${formatSweepMoney(total)}. After it, ${labels.activity} will be ${formatSweepMoney(fb.afterCents)}.`;
+}
 
 export function describeSweepWarning(warning: SweepWarning, labels: FundLabels): string {
   switch (warning.code) {
     case "exceeds_fund_balance":
-      return `This sweep is more than the ${labels.activity} balance of ${moneyText(warning.fundBalanceCents)}.`;
-    case "unmatched_sources":
-      return `${warning.count} ${warning.count === 1 ? "gift is" : "gifts are"} not matched to a bank deposit in ${labels.activity} yet.`;
+      return fundBalanceSentence(warning, labels);
     case "no_donor":
       return `${warning.count} ${warning.count === 1 ? "gift has" : "gifts have"} no donor record.`;
+    case "gift_account_differs": {
+      const parts: string[] = [];
+      if (warning.differentCount > 0) {
+        parts.push(
+          `${warning.differentCount} ${plural(warning.differentCount, "gift was", "gifts were")} deposited in a different bank account than the one you are sweeping from`,
+        );
+      }
+      if (warning.noAccountCount > 0) {
+        parts.push(
+          `${warning.noAccountCount} ${plural(warning.noAccountCount, "gift has", "gifts have")} no bank account recorded`,
+        );
+      }
+      return `${parts.join(", and ")}. Check the From account before you make the transfer.`;
+    }
     default: {
       const _exhaustive: never = warning;
       return _exhaustive;
@@ -900,11 +944,77 @@ export function describeSweepWarning(warning: SweepWarning, labels: FundLabels):
   }
 }
 
+/** The confirm dialog's always-printed balance sentence. Null when nothing is accepted. */
+export function describeFundBalanceAfter(
+  fb: { beforeCents: number; afterCents: number } | null,
+  labels: FundLabels,
+): string | null {
+  if (!fb) return null;
+  if (fb.beforeCents < 0) {
+    return `${labels.activity} is already ${formatSweepMoney(fb.beforeCents)} and will be ${formatSweepMoney(fb.afterCents)} after this sweep.`;
+  }
+  return `${labels.activity} will be ${formatSweepMoney(fb.afterCents)} after this sweep.`;
+}
+
+// ---------------------------------------------------------------------------
+// Bank-transfer instructions (derived, never stored)
+// ---------------------------------------------------------------------------
+
+export const SWEEP_ENTRIES_FIRST_NOTE =
+  "The entries are recorded. The money has not moved until you make the transfer at your bank.";
+
+export const SWEEP_BANK_STATUS_COPY: Record<SweepBankStatus, string> = {
+  waiting: "Not yet matched to a bank statement line. The transfer has not been confirmed.",
+  matched: "Matched to a bank statement line. It clears when that month's reconciliation is closed.",
+  cleared: "Cleared on a bank statement.",
+};
+
+export interface SweepBankTransfer {
+  headline: string;
+  /** `$916.00` */
+  amountText: string;
+  /** Plain dollars and cents for a bank amount field: `916.00`, `1234.56`. */
+  copyText: string;
+  rows: { label: "Amount" | "From" | "To" | "Date" | "Reference"; value: string }[];
+  steps: string[];
+}
+
+/**
+ * The one spelling of the transfer instruction, used by the done screen and the
+ * batch dialog. No fund display name, party, memo or donor.
+ */
+export function describeBankTransfer(args: {
+  totalCents: number;
+  count: number;
+  sweepDate: string;
+  fromLabel: string;
+  toLabel: string;
+}): SweepBankTransfer {
+  const amountText = formatSweepMoney(args.totalCents);
+  const date = longDate(args.sweepDate);
+  return {
+    headline: `Transfer ${amountText} for ${args.count} ${args.count === 1 ? "gift" : "gifts"}`,
+    amountText,
+    copyText: (args.totalCents / 100).toFixed(2),
+    rows: [
+      { label: "Amount", value: amountText },
+      { label: "From", value: args.fromLabel },
+      { label: "To", value: args.toLabel },
+      { label: "Date", value: date },
+      { label: "Reference", value: `${sweepLegMemo(args.count)}, ${date}` },
+    ],
+    steps: [
+      `Make this transfer at your bank on or near ${date}, so the bank's date agrees with the entries.`,
+      "Then match it in bank reconciliation: the Club side on the Club's statement, the Foundation side on the Foundation's.",
+    ],
+  };
+}
+
 /** One `sentStatementMonths` entry, e.g. "March 2026: adds $120.00". */
 export function describeSentStatementMonth(entry: { month: string; addsCents: number }): string {
   const [y, m] = entry.month.split("-").map(Number);
   const name = MONTH_NAMES[(m ?? 1) - 1] ?? entry.month;
-  return `${name} ${y}: a statement already sent for this month would change by ${moneyText(entry.addsCents)}.`;
+  return `${name} ${y}: a statement already sent for this month would change by ${formatSweepMoney(entry.addsCents)}.`;
 }
 
 export const SWEEP_CLOSEOUT_SKIP_COPY: Record<SweepCloseoutSkip, (labels: FundLabels) => string> = {

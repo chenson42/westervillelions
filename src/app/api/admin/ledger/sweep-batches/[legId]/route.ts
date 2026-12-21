@@ -3,8 +3,9 @@
  *
  * Read-only summary of one itemized sweep batch (B-172 Increment 2a). Gate:
  * any of LEDGER_VIEW | LEDGER_RECORD | LEDGER_MANAGE | LEDGER_APPROVE (first two
- * statements). The body carries NO party, memo or donor field: an approver
- * reads it. A non-UUID id, an unknown id and a leg that is not a sweep are one
+ * statements). The body carries NO party, memo or donor field: every viewer
+ * may read it. It also carries the derived bank-transfer facts (the leg's From
+ * account, the copies' To account, and where the leg's transfer stands). A non-UUID id, an unknown id and a leg that is not a sweep are one
  * identical 404, after the permission check.
  *
  * 200 SweepBatchDetail (src/lib/ledger-sweep.ts); 404 { error, code: "not_found" }.

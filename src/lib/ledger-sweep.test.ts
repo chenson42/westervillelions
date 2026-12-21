@@ -2,7 +2,7 @@
  * B-172 Increment 2a, pass 2: the pure carrier (ledger-sweep.ts). No database,
  * no mocks. The named tests of the Phase 3 confirmation: classifySweepRow (each
  * refusal alone and the precedence pairs), buildSweepCopy (carried and not
- * carried), sweepCopyPeriodVerdict, sweepTier, checkSweepTotal, the three
+ * carried), sweepCopyPeriodVerdict, sweepTier, checkExpectedTotal, the three
  * exhaustive copy records, request parsing, and "the carrier has no @/lib/db
  * import".
  */
@@ -14,6 +14,9 @@ import { DEFAULT_FUND_LABELS } from "./ledger-fund-labels";
 import {
   SWEEP_BATCH_MAX,
   SWEEP_CLOSEOUT_SKIP_COPY,
+  SWEEP_BANK_STATUS_COPY,
+  SWEEP_ENTRIES_FIRST_NOTE,
+  LEGACY_IGNORED_KEYS,
   SWEEP_ERROR_COPY,
   SWEEP_ROW_FLAG_COPY,
   SWEEP_INT4_MAX,
@@ -21,8 +24,12 @@ import {
   SWEEP_ROW_REFUSAL_COPY,
   SWEEP_VOID_BLOCK_COPY,
   buildSweepCopy,
-  checkSweepTotal,
+  checkExpectedTotal,
   classifySweepRow,
+  describeBankTransfer,
+  describeFundBalanceAfter,
+  formatSweepMoney,
+  sweepTotalFits,
   foundationReceiptState,
   parseSweepCloseoutBody,
   parseSweepCreateBody,
@@ -88,6 +95,7 @@ function ok(over: Partial<SweepClassifyInput> = {}): SweepClassifyInput {
     },
     hasLiveCopy: false,
     closedOut: false,
+    inBank: true,
     ...over,
   };
 }
@@ -124,6 +132,7 @@ describe("classifySweepRow: each refusal alone", () => {
     ["dues_synced", withSource({ duesPaymentId: U(6) }), ctx(), "dues_synced"],
     ["already_swept", ok({ hasLiveCopy: true }), ctx(), "already_swept"],
     ["closed_out", ok({ closedOut: true }), ctx(), "closed_out"],
+    ["not_in_bank", ok({ inBank: false }), ctx(), "not_in_bank"],
     ["no_category (null id)", withSource({ categoryId: null }), ctx(), "no_category"],
     ["no_category (missing row)", ok({ category: null }), ctx(), "no_category"],
     [
@@ -167,9 +176,22 @@ describe("classifySweepRow: each refusal alone", () => {
   it("the refusal list is exactly the documented evaluation order", () => {
     expect([...SWEEP_ROW_REFUSALS]).toEqual([
       "not_found", "wrong_fund", "not_income", "not_posted", "transfer_leg", "dues_synced",
-      "already_swept", "closed_out", "no_category", "no_mirror", "mirror_inactive", "mirror_invalid",
+      "already_swept", "closed_out", "not_in_bank", "no_category", "no_mirror", "mirror_inactive", "mirror_invalid",
       "gift_after_sweep", "period_filed", "manage_required",
     ]);
+  });
+});
+
+describe("classifySweepRow: not_in_bank", () => {
+  it("a clean row is accepted with inBank true and refused with inBank false", () => {
+    expect(classifySweepRow(ok({ inBank: true }), ctx())).toBeNull();
+    expect(classifySweepRow(ok({ inBank: false }), ctx())).toBe("not_in_bank");
+  });
+
+  it("already_swept and closed_out win over not_in_bank; not_in_bank wins over no_category", () => {
+    expect(classifySweepRow(ok({ inBank: false, hasLiveCopy: true }), ctx())).toBe("already_swept");
+    expect(classifySweepRow(ok({ inBank: false, closedOut: true }), ctx())).toBe("closed_out");
+    expect(classifySweepRow({ ...withSource({ categoryId: null }), inBank: false }, ctx())).toBe("not_in_bank");
   });
 });
 
@@ -249,18 +271,22 @@ describe("sweepTier", () => {
   });
 });
 
-describe("checkSweepTotal", () => {
+describe("sweepTotalFits and checkExpectedTotal", () => {
+  it("the int4 bound fits at the maximum and not above", () => {
+    expect(sweepTotalFits(SWEEP_INT4_MAX)).toBe(true);
+    expect(sweepTotalFits(SWEEP_INT4_MAX + 1)).toBe(false);
+  });
   it("equal totals pass", () => {
-    expect(checkSweepTotal(13000, 13000)).toEqual({ ok: true });
+    expect(checkExpectedTotal(13000, 13000)).toEqual({ ok: true });
   });
-  it("a mismatch is total_mismatch in either direction", () => {
-    expect(checkSweepTotal(13000, 12999)).toEqual({ ok: false, code: "total_mismatch" });
-    expect(checkSweepTotal(13000, 13001)).toEqual({ ok: false, code: "total_mismatch" });
+  it("a different expected total is total_changed in either direction", () => {
+    expect(checkExpectedTotal(13000, 12999)).toEqual({ ok: false, code: "total_changed" });
+    expect(checkExpectedTotal(13000, 13001)).toEqual({ ok: false, code: "total_changed" });
   });
-  it("overflow of the integer column is refused first, even when the typed amount matches", () => {
-    expect(checkSweepTotal(SWEEP_INT4_MAX, SWEEP_INT4_MAX)).toEqual({ ok: true });
-    expect(checkSweepTotal(SWEEP_INT4_MAX + 1, SWEEP_INT4_MAX + 1)).toEqual({ ok: false, code: "total_too_large" });
-    expect(checkSweepTotal(SWEEP_INT4_MAX + 1, 5)).toEqual({ ok: false, code: "total_too_large" });
+  it("overflow of the integer column is refused first, even when the expected total matches", () => {
+    expect(checkExpectedTotal(SWEEP_INT4_MAX, SWEEP_INT4_MAX)).toEqual({ ok: true });
+    expect(checkExpectedTotal(SWEEP_INT4_MAX + 1, SWEEP_INT4_MAX + 1)).toEqual({ ok: false, code: "total_too_large" });
+    expect(checkExpectedTotal(SWEEP_INT4_MAX + 1, 5)).toEqual({ ok: false, code: "total_too_large" });
   });
 });
 
@@ -280,7 +306,6 @@ describe("buildSweepCopy", () => {
     foundationEntityId: U(5),
     foundationFundId: U(9),
     destBankAccountId: U(6),
-    boardMinute: "Minute 4",
     status: "posted",
     recordedByUserId: U(3),
   };
@@ -299,13 +324,23 @@ describe("buildSweepCopy", () => {
       beneficiaryCause: "community",
       paymentMethod: "zeffy",
       donorId: U(7),
-      boardMinute: "Minute 4",
+      boardMinute: null,
       status: "posted",
       recordedByUserId: U(3),
       sweptFromTxnId: U(2),
       sweepLegTxnId: U(8),
       transferGroupId: null,
     });
+  });
+
+  it("the copy carries no board minute, and the context cannot be given one", () => {
+    expect(buildSweepCopy(source, U(4), copyCtx).boardMinute).toBeNull();
+    const withMinute: SweepCopyContext = {
+      ...copyCtx,
+      // @ts-expect-error DECISION-133: a sweep carries no board minute
+      boardMinute: "Minute 4",
+    };
+    expect(buildSweepCopy(source, U(4), withMinute).boardMinute).toBeNull();
   });
 
   it("carries the GIFT date, never the sweep date, and the batch's status verbatim", () => {
@@ -379,9 +414,6 @@ describe("request parsing", () => {
     ["a malformed destination bank account", body({ destBankAccountId: "x" }), "bank_account_invalid"],
     ["an impossible date", body({ sweepDate: "2026-02-31" }), "invalid_date"],
     ["a non-string date", body({ sweepDate: 5 }), "invalid_date"],
-    ["a zero typed amount", body({ bankAmountCents: 0 }), "invalid_amount"],
-    ["a fractional typed amount", body({ bankAmountCents: 10.5 }), "invalid_amount"],
-    ["a typed amount over INT4_MAX", body({ bankAmountCents: SWEEP_INT4_MAX + 1 }), "invalid_amount"],
   ])("preview rejects %s with %s", (_name, input, code) => {
     const r = parseSweepPreviewBody(input, TODAY);
     expect(r.ok).toBe(false);
@@ -392,26 +424,56 @@ describe("request parsing", () => {
     }
   });
 
-  it("preview tolerates the create-only keys so a builder can post one object to both routes", () => {
-    expect(parseSweepPreviewBody(body({ boardMinute: "m", priorYearReason: "x" }), TODAY).ok).toBe(true);
+  it("preview tolerates expectedTotalCents and every legacy key, even a garbage one, and the parsed value has none of them", () => {
+    const r = parseSweepPreviewBody(
+      body({ expectedTotalCents: 100, bankAmountCents: "abc", boardMinute: 5, priorYearReason: {} }),
+      TODAY,
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      for (const key of ["expectedTotalCents", "bankAmountCents", "boardMinute", "priorYearReason"]) {
+        expect(Object.keys(r.value)).not.toContain(key);
+      }
+    }
   });
 
-  it("create: requires the minute and the typed amount, trims the minute and bounds it to 500", () => {
-    const missingMinute = parseSweepCreateBody(body({ bankAmountCents: 100 }), TODAY);
-    expect(missingMinute).toMatchObject({ ok: false, code: "minute_required" });
-    expect(parseSweepCreateBody(body({ boardMinute: "   ", bankAmountCents: 100 }), TODAY)).toMatchObject({ ok: false, code: "minute_required" });
-    expect(parseSweepCreateBody(body({ boardMinute: "m" }), TODAY)).toMatchObject({ ok: false, code: "invalid_amount" });
-    const long = parseSweepCreateBody(body({ boardMinute: `  ${"m".repeat(600)}  `, bankAmountCents: 100 }), TODAY);
-    expect(long.ok && long.value.boardMinute).toBe("m".repeat(500));
+  it("LEGACY_IGNORED_KEYS is exactly the three removed keys", () => {
+    expect([...LEGACY_IGNORED_KEYS]).toEqual(["bankAmountCents", "boardMinute", "priorYearReason"]);
   });
 
-  it("create: a prior-year reason is normalized, and one that is too short is reason_required", () => {
-    const good = parseSweepCreateBody(body({ boardMinute: "m", bankAmountCents: 100, priorYearReason: "  Gifts from the prior season  " }), TODAY);
-    expect(good.ok && good.value.priorYearReason).toBe("Gifts from the prior season");
-    expect(parseSweepCreateBody(body({ boardMinute: "m", bankAmountCents: 100, priorYearReason: "short" }), TODAY)).toMatchObject({ ok: false, code: "reason_required" });
-    // blank is treated as absent; the server decides whether a reason was needed
-    const blank = parseSweepCreateBody(body({ boardMinute: "m", bankAmountCents: 100, priorYearReason: "   " }), TODAY);
-    expect(blank.ok && blank.value.priorYearReason).toBeUndefined();
+  it.each([
+    ["missing", undefined],
+    ["zero", 0],
+    ["negative", -1],
+    ["fractional", 1.5],
+    ["a string", "5"],
+    ["over INT4_MAX", SWEEP_INT4_MAX + 1],
+  ])("create: an expectedTotalCents that is %s is invalid_amount", (_n, value) => {
+    expect(parseSweepCreateBody(body({ expectedTotalCents: value }), TODAY)).toMatchObject({
+      ok: false,
+      code: "invalid_amount",
+    });
+  });
+
+  it("create: a body with only the old keys is invalid_amount (the stale-tab path)", () => {
+    expect(parseSweepCreateBody(body({ bankAmountCents: 100, boardMinute: "m" }), TODAY)).toMatchObject({
+      ok: false,
+      code: "invalid_amount",
+    });
+  });
+
+  it("create: a valid body with no minute and no reason parses (the minute is no longer required)", () => {
+    const r = parseSweepCreateBody(body({ expectedTotalCents: 100 }), TODAY);
+    expect(r).toMatchObject({ ok: true, value: { expectedTotalCents: 100 } });
+  });
+
+  it("create: legacy keys are accepted and never appear on the parsed value", () => {
+    const r = parseSweepCreateBody(
+      body({ expectedTotalCents: 100, bankAmountCents: 100, boardMinute: "x", priorYearReason: "y" }),
+      TODAY,
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) for (const key of LEGACY_IGNORED_KEYS) expect(Object.keys(r.value)).not.toContain(key);
   });
 
   it("closeouts: mark needs a valid reason, unmark does not, duplicates collapse, bad bodies are refused", () => {
@@ -434,8 +496,8 @@ describe("the three copy records are exhaustive and fund-name aware", () => {
   const refusalCodes = [...SWEEP_ROW_REFUSALS];
   const errorCodes: SweepErrorCode[] = [
     "invalid_body", "invalid_id", "no_rows", "batch_too_large", "duplicate_ids", "invalid_date", "future_date", "invalid_amount",
-    "minute_required", "reason_required", "bank_account_invalid", "fund_not_found", "direction_denied",
-    "manage_required", "rows_refused", "rows_claimed", "total_mismatch", "total_too_large", "use_sweep_batch",
+    "reason_required", "bank_account_invalid", "fund_not_found", "direction_denied",
+    "manage_required", "rows_refused", "rows_claimed", "total_changed", "total_too_large", "use_sweep_batch",
   ];
   const voidCodes: SweepVoidBlock[] = [
     "not_found", "not_a_sweep", "pending_legacy", "already_rejected", "approved", "reconciled", "matched",
@@ -453,6 +515,15 @@ describe("the three copy records are exhaustive and fund-name aware", () => {
       expect(v.message.length).toBeGreaterThan(10);
       expect(v.nextStep.length).toBeGreaterThan(5);
     }
+  });
+
+  it("the two new and the rewritten sentences say what to do", () => {
+    expect(Object.keys(SWEEP_ERROR_COPY)).not.toContain("minute_required");
+    expect(Object.keys(SWEEP_ERROR_COPY)).not.toContain("total_mismatch");
+    expect(SWEEP_ROW_REFUSAL_COPY.not_in_bank(DEFAULT_FUND_LABELS)).toMatch(/bank reconciliation/);
+    expect(SWEEP_ERROR_COPY.invalid_amount(DEFAULT_FUND_LABELS)).toMatch(/Reload/);
+    expect(SWEEP_ERROR_COPY.total_changed(DEFAULT_FUND_LABELS)).toMatch(/Review the sweep again/);
+    expect(SWEEP_ERROR_COPY.future_date(DEFAULT_FUND_LABELS)).not.toMatch(/after the money moves/);
   });
 
   it("the legacy pending-void copy points at no screen that exists (DECISION-130)", () => {
@@ -504,8 +575,7 @@ describe("future_date (B5): preview and create refuse a sweep date after today (
     sourceIds: [U(1)],
     sourceBankAccountId: U(3),
     destBankAccountId: U(4),
-    bankAmountCents: 100,
-    boardMinute: "Minute 4",
+    expectedTotalCents: 100,
     ...over,
   });
 
@@ -547,7 +617,7 @@ describe("future_date (B5): preview and create refuse a sweep date after today (
 describe("Increment 2b carrier copy and helpers", () => {
   const renamed = { ...DEFAULT_FUND_LABELS, activity: "Community Money" };
   const flags: SweepRowFlag[] = [
-    "prior_fiscal_year", "statement_already_sent", "receipt_already_sent", "no_donor", "not_matched_to_deposit",
+    "prior_fiscal_year", "statement_already_sent", "receipt_already_sent", "no_donor",
   ];
   const skips: SweepCloseoutSkip[] = [
     "not_found", "wrong_fund", "not_income", "not_posted", "transfer_leg", "already_swept", "already_closed_out",
@@ -565,25 +635,92 @@ describe("Increment 2b carrier copy and helpers", () => {
       expect(SWEEP_CLOSEOUT_SKIP_COPY[c](renamed).length).toBeGreaterThan(10);
       expect(SWEEP_CLOSEOUT_SKIP_COPY[c](renamed)).not.toContain(DEFAULT_FUND_LABELS.activity);
     }
-    expect(SWEEP_ROW_FLAG_COPY.not_matched_to_deposit(renamed)).toContain("Community Money");
     expect(SWEEP_CLOSEOUT_SKIP_COPY.wrong_fund(renamed)).toContain("Community Money");
   });
 
   it("SWEEP_ERROR_COPY.future_date is present and names no fund", () => {
     expect(SWEEP_ERROR_COPY.future_date(renamed)).toBe(
-      "A sweep is recorded after the money moves, so its date cannot be in the future.",
+      "The sweep date cannot be in the future. The entries are booked on this date, so use today or an earlier day.",
     );
   });
 
-  it("describeSweepWarning: one sentence per variant, singular and plural, with the renamed fund and a formatted balance", () => {
-    const bal: SweepWarning = { code: "exceeds_fund_balance", fundBalanceCents: 123456 };
-    expect(describeSweepWarning(bal, renamed)).toBe("This sweep is more than the Community Money balance of $1,234.56.");
-    expect(describeSweepWarning({ code: "unmatched_sources", count: 1 }, renamed)).toBe(
-      "1 gift is not matched to a bank deposit in Community Money yet.",
+  it("describeSweepWarning: exceeds_fund_balance prints before, total and a signed after with the renamed fund", () => {
+    const w: SweepWarning = { code: "exceeds_fund_balance", beforeCents: 90000, afterCents: -1600 };
+    const text = describeSweepWarning(w, renamed);
+    expect(text).toBe("Community Money is $900.00. This sweep is $916.00. After it, Community Money will be -$16.00.");
+    const already: SweepWarning = { code: "exceeds_fund_balance", beforeCents: -400, afterCents: -2000 };
+    expect(describeSweepWarning(already, renamed)).toContain("is already -$4.00");
+    expect(describeSweepWarning(already, renamed)).toContain("will be -$20.00");
+  });
+
+  it("describeSweepWarning: gift_account_differs singular, plural and the no-account clause; no_donor unchanged", () => {
+    const one = describeSweepWarning({ code: "gift_account_differs", differentCount: 1, noAccountCount: 0 }, renamed);
+    expect(one).toContain("1 gift was deposited in a different bank account");
+    expect(one).not.toContain("no bank account");
+    const many = describeSweepWarning({ code: "gift_account_differs", differentCount: 3, noAccountCount: 2 }, renamed);
+    expect(many).toContain("3 gifts were deposited in a different bank account");
+    expect(many).toContain("2 gifts have no bank account recorded");
+    expect(describeSweepWarning({ code: "gift_account_differs", differentCount: 0, noAccountCount: 1 }, renamed)).toContain(
+      "1 gift has no bank account recorded",
     );
-    expect(describeSweepWarning({ code: "unmatched_sources", count: 3 }, renamed)).toContain("3 gifts are not matched");
     expect(describeSweepWarning({ code: "no_donor", count: 1 }, renamed)).toBe("1 gift has no donor record.");
     expect(describeSweepWarning({ code: "no_donor", count: 2 }, renamed)).toBe("2 gifts have no donor record.");
+  });
+
+  it("formatSweepMoney is signed (the Math.abs trap): -$16.00, $0.00, $916.00, $12,345.67", () => {
+    expect(formatSweepMoney(-1600)).toBe("-$16.00");
+    expect(formatSweepMoney(0)).toBe("$0.00");
+    expect(formatSweepMoney(91600)).toBe("$916.00");
+    expect(formatSweepMoney(1234567)).toBe("$12,345.67");
+  });
+
+  it("describeFundBalanceAfter: positive, zero, negative after, already-negative before, and null", () => {
+    expect(describeFundBalanceAfter({ beforeCents: 100000, afterCents: 88400 }, renamed)).toBe(
+      "Community Money will be $884.00 after this sweep.",
+    );
+    expect(describeFundBalanceAfter({ beforeCents: 5000, afterCents: 0 }, renamed)).toBe(
+      "Community Money will be $0.00 after this sweep.",
+    );
+    expect(describeFundBalanceAfter({ beforeCents: 90000, afterCents: -1600 }, renamed)).toBe(
+      "Community Money will be -$16.00 after this sweep.",
+    );
+    expect(describeFundBalanceAfter({ beforeCents: -400, afterCents: -2000 }, renamed)).toBe(
+      "Community Money is already -$4.00 and will be -$20.00 after this sweep.",
+    );
+    expect(describeFundBalanceAfter(null, renamed)).toBeNull();
+  });
+
+  it("describeBankTransfer: amount, plain copy text, labels verbatim, reference and steps", () => {
+    const t = describeBankTransfer({
+      totalCents: 91600,
+      count: 5,
+      sweepDate: "2026-12-21",
+      fromLabel: "Club Checking (…1234)",
+      toLabel: "Foundation Checking (…5678)",
+    });
+    expect(t.amountText).toBe("$916.00");
+    expect(t.copyText).toBe("916.00");
+    expect(t.headline).toContain("5 gifts");
+    expect(t.rows).toEqual([
+      { label: "Amount", value: "$916.00" },
+      { label: "From", value: "Club Checking (…1234)" },
+      { label: "To", value: "Foundation Checking (…5678)" },
+      { label: "Date", value: "December 21, 2026" },
+      { label: "Reference", value: "Itemized sweep: 5 gifts, December 21, 2026" },
+    ]);
+    expect(t.steps).toHaveLength(2);
+    expect(t.steps.join(" ")).toMatch(/bank reconciliation/);
+    const big = describeBankTransfer({ totalCents: 123456, count: 1, sweepDate: "2026-12-21", fromLabel: "A", toLabel: "B" });
+    expect(big.copyText).toBe("1234.56");
+    expect(big.headline).toContain("1 gift");
+    expect(big.headline).not.toContain("1 gifts");
+  });
+
+  it("the entries-first note and the bank-status copy say what has and has not happened", () => {
+    expect(SWEEP_ENTRIES_FIRST_NOTE).toMatch(/money has not moved/);
+    expect(Object.keys(SWEEP_BANK_STATUS_COPY).sort()).toEqual(["cleared", "matched", "waiting"]);
+    expect(SWEEP_BANK_STATUS_COPY.waiting).toMatch(/Not yet matched/);
+    expect(SWEEP_BANK_STATUS_COPY.cleared).toBe("Cleared on a bank statement.");
   });
 
   it("describeSentStatementMonth names the month and the added amount", () => {

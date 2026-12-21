@@ -7,7 +7,8 @@ import {
   UNKNOWN_OUTCOME_MESSAGE,
   canSubmitSweep,
   createSweepPostController,
-  describeBankDifference,
+  describeSweepConfirm,
+  formatSweepMoney,
   describeFoundationReceipt,
   interpretCreateFailure,
   interpretVerification,
@@ -20,6 +21,7 @@ import {
   type SweepSubmitState,
 } from "./sweep-builder-logic";
 import {
+  formatSweepMoney as carrierFormatSweepMoney,
   SWEEP_BATCH_MAX,
   SWEEP_ERROR_COPY,
   SWEEP_INT4_MAX,
@@ -56,14 +58,12 @@ function preview(over: Partial<SweepPreviewResponse> = {}): SweepPreviewResponse
     totalCents: 5000,
     count: 1,
     tier: "record",
-    needsReason: false,
     willNotifyBoard: false,
     thresholdCents: 10000,
     fiscalYears: [2026],
     sentStatementMonths: [],
     warnings: [],
-    typedBankAmountCents: null,
-    differenceCents: null,
+    fundBalance: { beforeCents: 100000, afterCents: 95000 },
     canPost: true,
     ...over,
   };
@@ -80,26 +80,32 @@ describe("sweepTierLine (B2)", () => {
       count: 0,
       totalCents: 0,
       tier: "manage",
-      needsReason: true,
       canPost: false,
     });
     expect(sweepTierLine(refused)).toBeNull();
   });
 
-  it("says posts now, or goes to the board, and adds the reason line only for manage", () => {
+  it("says whether the board is emailed, and adds the tier line only for manage", () => {
     const posted = sweepTierLine(preview());
-    expect(posted?.statusLine).toContain("posts right away");
+    expect(posted?.statusLine).toContain("The entries post right away. The total is within the notice threshold of $100.00");
     expect(posted?.tierLine).toBeNull();
-    const pending = sweepTierLine(preview({ willNotifyBoard: true, tier: "manage", needsReason: true }));
-    expect(pending?.statusLine).toContain("the board is emailed");
-    expect(pending?.tierLine).toContain("Manage Ledger");
+    const notified = sweepTierLine(preview({ willNotifyBoard: true, tier: "manage" }));
+    expect(notified?.statusLine).toContain("the board is emailed because the total is more than");
+    expect(notified?.tierLine).toContain("Manage Ledger");
+    expect(notified?.tierLine).not.toMatch(/reason/i);
   });
 });
 
 describe("reviewSignature and reviewDrifted (B7)", () => {
-  it("an identical preview does not drift, and typed-amount fields are ignored", () => {
+  it("an identical preview does not drift", () => {
     expect(reviewDrifted(preview(), preview())).toBe(false);
-    expect(reviewDrifted(preview(), preview({ typedBankAmountCents: 5000, differenceCents: 0 }))).toBe(false);
+  });
+
+  it("a moved fund balance drifts", () => {
+    const moved = preview({ fundBalance: { beforeCents: 100000, afterCents: 94000 } });
+    expect(reviewSignature(preview())).not.toBe(reviewSignature(moved));
+    expect(reviewDrifted(preview(), moved)).toBe(true);
+    expect(JSON.parse(reviewSignature(preview()))).not.toHaveProperty("needsReason");
   });
 
   it("a changed Foundation category drifts", () => {
@@ -149,9 +155,6 @@ describe("isFutureSweepDate (B5)", () => {
 describe("canSubmitSweep", () => {
   const ready: SweepSubmitState = {
     preview: preview(),
-    typedCents: 5000,
-    boardMinute: "October motion",
-    priorYearReason: "",
     sweepDate: "2026-10-19",
     today: "2026-10-19",
     submitting: false,
@@ -166,10 +169,6 @@ describe("canSubmitSweep", () => {
     expect(canSubmitSweep({ ...ready, preview: null })).toBe(false);
     expect(canSubmitSweep({ ...ready, preview: preview({ canPost: false }) })).toBe(false);
     expect(canSubmitSweep({ ...ready, preview: preview({ rows: [], count: 0, totalCents: 0 }) })).toBe(false);
-    expect(canSubmitSweep({ ...ready, typedCents: null })).toBe(false);
-    expect(canSubmitSweep({ ...ready, typedCents: 4999 })).toBe(false);
-    expect(canSubmitSweep({ ...ready, boardMinute: "   " })).toBe(false);
-    expect(canSubmitSweep({ ...ready, boardMinute: "x".repeat(10_000) })).toBe(false);
     expect(canSubmitSweep({ ...ready, sweepDate: "2026-10-20" })).toBe(false);
     expect(canSubmitSweep({ ...ready, sweepDate: "" })).toBe(false);
     expect(canSubmitSweep({ ...ready, submitting: true })).toBe(false);
@@ -178,25 +177,7 @@ describe("canSubmitSweep", () => {
 
   it("refuses a total above the integer limit even if the preview says canPost (B1)", () => {
     const huge = preview({ totalCents: SWEEP_INT4_MAX + 1, canPost: true });
-    expect(canSubmitSweep({ ...ready, preview: huge, typedCents: SWEEP_INT4_MAX + 1 })).toBe(false);
-  });
-
-  it("needs a valid reason only when the preview needs one", () => {
-    const needs = preview({ needsReason: true, tier: "manage" });
-    expect(canSubmitSweep({ ...ready, preview: needs })).toBe(false);
-    expect(canSubmitSweep({ ...ready, preview: needs, priorYearReason: "short" })).toBe(false);
-    expect(
-      canSubmitSweep({ ...ready, preview: needs, priorYearReason: "Gifts from last year were missed." }),
-    ).toBe(true);
-  });
-});
-
-describe("describeBankDifference", () => {
-  it("is null when empty or equal and names the direction otherwise", () => {
-    expect(describeBankDifference(5000, null)).toBeNull();
-    expect(describeBankDifference(5000, 5000)).toBeNull();
-    expect(describeBankDifference(5000, 5100)).toBe("That is $1.00 more than the selected gifts total.");
-    expect(describeBankDifference(5000, 4000)).toBe("That is $10.00 less than the selected gifts total.");
+    expect(canSubmitSweep({ ...ready, preview: huge })).toBe(false);
   });
 });
 
@@ -233,15 +214,40 @@ describe("interpretCreateFailure (B6)", () => {
     expect(out).toMatchObject({ kind: "refresh", rows });
   });
 
-  it("total_mismatch names both amounts", () => {
+  it("total_changed is a stale total that names both figures", () => {
+    const out = interpretCreateFailure({
+      ...base,
+      status: 409,
+      body: { error: SWEEP_ERROR_COPY.total_changed(LABELS), code: "total_changed", derivedCents: 5000, expectedCents: 4000 },
+    });
+    expect(out).toMatchObject({ kind: "stale_total" });
+    expect((out as { message: string }).message).toContain("$50.00");
+    expect((out as { message: string }).message).toContain("$40.00");
+  });
+
+  it("invalid_amount is a fix with the reload copy, and CREATE_CODE_KIND pins the new kinds", () => {
     const out = interpretCreateFailure({
       ...base,
       status: 400,
-      body: { error: SWEEP_ERROR_COPY.total_mismatch(LABELS), code: "total_mismatch", derivedCents: 5000, typedCents: 4000 },
+      body: { error: SWEEP_ERROR_COPY.invalid_amount(LABELS), code: "invalid_amount" },
     });
     expect(out).toMatchObject({ kind: "fix" });
-    expect((out as { message: string }).message).toContain("$50.00");
-    expect((out as { message: string }).message).toContain("$40.00");
+    expect((out as { message: string }).message).toMatch(/reload/i);
+    expect(CREATE_CODE_KIND.total_changed).toBe("stale");
+    expect(CREATE_CODE_KIND.invalid_amount).toBe("fix");
+    expect(Object.keys(CREATE_CODE_KIND).sort()).toEqual(Object.keys(SWEEP_ERROR_COPY).sort());
+  });
+
+  it("not_in_bank rows pass through a rows_refused", () => {
+    const rows = [{ sourceId: A, code: "not_in_bank" as const }];
+    const out = interpretCreateFailure({ ...base, status: 409, body: { error: "x", code: "rows_refused", rows } });
+    expect(out).toMatchObject({ kind: "refresh", rows });
+  });
+
+  it("an old server's total_mismatch is an unknown code and verifies", () => {
+    expect(
+      interpretCreateFailure({ ...base, status: 400, body: { error: "x", code: "total_mismatch" } }),
+    ).toEqual({ kind: "verify" });
   });
 
   it("manage_required is denied", () => {
@@ -295,8 +301,7 @@ describe("createSweepPostController (B6, B7)", () => {
     sourceBankAccountId: "s",
     destBankAccountId: "d",
     sweepDate: "2026-10-19",
-    bankAmountCents: 5000,
-    boardMinute: "Motion",
+    expectedTotalCents: 5000,
   };
   const created = { legId: "leg", transferGroupId: "g", copyIds: ["c"], boardNotice: "not_needed", totalCents: 5000, count: 1 };
 
@@ -392,13 +397,44 @@ describe("createSweepPostController (B6, B7)", () => {
     expect(["not_recorded", "already_in_batch", "unconfirmed"]).toContain(second.kind);
   });
 
+  it("sends expectedTotalCents and none of the removed keys to both URLs", async () => {
+    const f = fakeFetch((url) =>
+      url.endsWith("/preview") ? { status: 200, body: preview() } : { status: 201, body: created },
+    );
+    const c = createSweepPostController({ fetch: f.fn, labels: LABELS });
+    await c.post({ body, reviewed: preview() });
+    expect(f.fn).toHaveBeenCalledTimes(2);
+    for (const call of f.fn.mock.calls as unknown as [string, RequestInit][]) {
+      const sent = JSON.parse(call[1].body as string);
+      expect(sent.expectedTotalCents).toBe(5000);
+      expect(sent).not.toHaveProperty("bankAmountCents");
+      expect(sent).not.toHaveProperty("boardMinute");
+      expect(sent).not.toHaveProperty("priorYearReason");
+    }
+  });
+
+  it("a stale_total result re-arms the controller", async () => {
+    let creates = 0;
+    const f = fakeFetch((url) => {
+      if (url.endsWith("/preview")) return { status: 200, body: preview() };
+      creates += 1;
+      return creates === 1
+        ? { status: 409, body: { error: "x", code: "total_changed", derivedCents: 5100, expectedCents: 5000 } }
+        : { status: 201, body: created };
+    });
+    const c = createSweepPostController({ fetch: f.fn, labels: LABELS });
+    expect((await c.post({ body, reviewed: preview() })).kind).toBe("stale_total");
+    expect((await c.post({ body, reviewed: preview() })).kind).toBe("created");
+    expect(creates).toBe(2);
+  });
+
   it("a server fix error keeps the review open and allows another try", async () => {
     let creates = 0;
     const f = fakeFetch((url) => {
       if (url.endsWith("/preview")) return { status: 200, body: preview() };
       creates += 1;
       return creates === 1
-        ? { status: 400, body: { error: SWEEP_ERROR_COPY.minute_required(LABELS), code: "minute_required" } }
+        ? { status: 400, body: { error: SWEEP_ERROR_COPY.future_date(LABELS), code: "future_date" } }
         : { status: 201, body: created };
     });
     const c = createSweepPostController({ fetch: f.fn, labels: LABELS });
@@ -422,5 +458,46 @@ describe("describeFoundationReceipt", () => {
     expect(describeFoundationReceipt("may_be_needed", null)).toContain("may need");
     expect(describeFoundationReceipt("not_needed", null)).toBe("No receipt needed.");
     expect(describeFoundationReceipt("already_sent", "2026-03-04")).toContain("Mar 4, 2026");
+  });
+});
+
+describe("describeSweepConfirm", () => {
+  it("prints the count, total and balance after, with no negative sentence when positive", () => {
+    const c = describeSweepConfirm(preview(), LABELS);
+    expect(c.lead).toContain("1 gift, $50.00.");
+    expect(c.lead).not.toContain("board is emailed");
+    expect(c.balance).toBe("Community Fund will be $950.00 after this sweep.");
+    expect(c.negative).toBeNull();
+    expect(c.tail).toContain("does not move until you make the transfer");
+  });
+
+  it("adds the amber sentence when the server warned, signed", () => {
+    const c = describeSweepConfirm(
+      preview({
+        totalCents: 91600,
+        fundBalance: { beforeCents: 90000, afterCents: -1600 },
+        warnings: [{ code: "exceeds_fund_balance", beforeCents: 90000, afterCents: -1600 }],
+      }),
+      LABELS,
+    );
+    expect(c.balance).toContain("-$16.00");
+    expect(c.negative).toContain("-$16.00");
+    expect(c.negative).toContain("Community Fund");
+  });
+
+  it("handles an already-negative balance, the board email and an empty sweep", () => {
+    const c = describeSweepConfirm(
+      preview({ willNotifyBoard: true, fundBalance: { beforeCents: -400, afterCents: -2000 } }),
+      LABELS,
+    );
+    expect(c.lead).toContain("and the board is emailed");
+    expect(c.balance).toContain("is already -$4.00");
+    expect(describeSweepConfirm(preview({ count: 0, totalCents: 0, fundBalance: null }), LABELS).balance).toBeNull();
+  });
+});
+
+describe("formatSweepMoney", () => {
+  it("is the carrier's function", () => {
+    expect(formatSweepMoney).toBe(carrierFormatSweepMoney);
   });
 });

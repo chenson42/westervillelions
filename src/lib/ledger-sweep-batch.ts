@@ -19,13 +19,15 @@
  * from src/app/members, src/app/api/members or src/lib/financial-report-*.
  *
  * A batch always posts (DECISION-130); over the notice threshold the board is
- * emailed once after the commit. Nothing here writes a decision column.
+ * emailed once after the commit. Nothing here writes a decision column or a
+ * board minute (DECISION-133).
  */
 
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   ledgerAcknowledgments,
+  ledgerBankAccounts,
   ledgerCategories,
   ledgerEntities,
   ledgerFilings,
@@ -37,7 +39,8 @@ import {
 } from "@/lib/db/schema";
 import { currentFiscalYear, getFiscalYear } from "@/lib/fiscal-year";
 import { easternDateString } from "@/lib/eastern-date";
-import { fundBalanceCents } from "@/lib/ledger";
+import { bankAccountLabel, fundBalanceCents } from "@/lib/ledger";
+import { isTransactionReconciled } from "@/lib/ledger-transaction-lock";
 import { classifyDecisionGroup, displayDeciderName } from "@/lib/ledger-approval";
 import { lockDecisionGroup } from "@/lib/ledger-board-decision";
 import { notifyBoardOfLargePayment } from "@/lib/ledger-large-payment-notice";
@@ -52,23 +55,25 @@ import { getSettings } from "@/lib/ledger-queries";
 import { sweepCopyPredicate, sweptSourceExists } from "@/lib/ledger-sweep-link";
 import {
   SWEEP_ERROR_COPY,
-  SWEEP_INT4_MAX,
   SWEEP_LEG_CATEGORY_NAME,
   SWEEP_ROW_REFUSAL_COPY,
   SWEEP_VOID_BLOCK_COPY,
   buildSweepCopy,
-  checkSweepTotal,
+  checkExpectedTotal,
   classifySweepRow,
   foundationReceiptState,
   sweepCopyPeriodVerdict,
   sweepLegMemo,
   sweepTier,
+  sweepTotalFits,
+  type SweepBankStatus,
   type SweepBatchCreateRequest,
   type SweepBatchCreatedResponse,
   type SweepBatchDetail,
   type SweepCandidateRow,
   type SweepCandidates,
   type SweepCategoryFacts,
+  type SweepClassifyInput,
   type SweepCloseoutResponse,
   type SweepCloseoutRow,
   type SweepCloseoutSkip,
@@ -294,11 +299,45 @@ async function loadSweepFacts(
 // Evaluation (the one evaluator)
 // ---------------------------------------------------------------------------
 
+/**
+ * The row-to-classifier-input mapping, spelled once for the evaluator (preview
+ * and create) and `listSweepCandidates`. `inBank` is the one definition of "the
+ * deposit is confirmed": reconciled by either mark, or matched to a bank line in
+ * any session. It is evaluated in memory, never as a SQL pre-filter, so an
+ * unmatched gift stays visible in the held-back list.
+ */
+function toClassifyInput(source: LedgerTransaction | null, facts: SweepFacts): SweepClassifyInput {
+  const category = source?.categoryId ? (facts.categories.get(source.categoryId) ?? null) : null;
+  const mirror = category?.mirrorsCategoryId ? (facts.mirrors.get(category.mirrorsCategoryId) ?? null) : null;
+  return {
+    source: source
+      ? {
+          id: source.id,
+          fundId: source.fundId,
+          flow: source.flow,
+          status: source.status,
+          transferGroupId: source.transferGroupId,
+          sweepLegTxnId: source.sweepLegTxnId,
+          duesPaymentId: source.duesPaymentId,
+          txnDate: source.txnDate,
+          amountCents: source.amountCents,
+          categoryId: source.categoryId,
+        }
+      : null,
+    category,
+    mirror,
+    hasLiveCopy: source ? facts.liveCopyIds.has(source.id) : false,
+    closedOut: source ? facts.closedOutIds.has(source.id) : false,
+    inBank: source ? isTransactionReconciled(source) || facts.matchedIds.has(source.id) : false,
+  };
+}
+
 export interface SweepEvalInput {
   sourceIds: readonly string[];
   /** YYYY-MM-DD */
   sweepDate: string;
-  bankAmountCents?: number | null;
+  /** The Club bank account the leg posts on; compared with the gifts' deposit accounts. */
+  sourceBankAccountId: string;
 }
 
 export interface SweepEvalContext {
@@ -371,33 +410,9 @@ export async function evaluateSweepBatch(
 
   const rows: SweepEvalRow[] = ids.map((id) => {
     const source = byId.get(id) ?? null;
-    const category = source?.categoryId ? (facts.categories.get(source.categoryId) ?? null) : null;
-    const mirror = category?.mirrorsCategoryId
-      ? (facts.mirrors.get(category.mirrorsCategoryId) ?? null)
-      : null;
-    const refusal = classifySweepRow(
-      {
-        source: source
-          ? {
-              id: source.id,
-              fundId: source.fundId,
-              flow: source.flow,
-              status: source.status,
-              transferGroupId: source.transferGroupId,
-              sweepLegTxnId: source.sweepLegTxnId,
-              duesPaymentId: source.duesPaymentId,
-              txnDate: source.txnDate,
-              amountCents: source.amountCents,
-              categoryId: source.categoryId,
-            }
-          : null,
-        category,
-        mirror,
-        hasLiveCopy: facts.liveCopyIds.has(id),
-        closedOut: facts.closedOutIds.has(id),
-      },
-      classifyCtx,
-    );
+    const classifyInput = toClassifyInput(source, facts);
+    const { category, mirror } = classifyInput;
+    const refusal = classifySweepRow(classifyInput, classifyCtx);
 
     const flags: SweepRowFlag[] = [];
     let receiptSentOn: string | null = null;
@@ -413,7 +428,6 @@ export async function evaluateSweepBatch(
       receiptSentOn = facts.sentReceiptOn.get(source.id) ?? null;
       if (receiptSentOn) flags.push("receipt_already_sent");
       if (!source.donorId) flags.push("no_donor");
-      if (!facts.matchedIds.has(source.id)) flags.push("not_matched_to_deposit");
     }
 
     const preview: SweepPreviewRow = {
@@ -470,37 +484,44 @@ export async function evaluateSweepBatch(
     .map(([month, addsCents]) => ({ month, addsCents }));
 
   const warnings: SweepWarning[] = [];
-  if (totalCents > 0) {
+  let fundBalance: SweepPreviewResponse["fundBalance"] = null;
+  if (count > 0) {
     const fundRows = await postedFundRows(exec, ctx.funds.source.id);
-    const balance = fundBalanceCents(ctx.funds.source.openingBalanceCents, fundRows);
-    if (totalCents > balance) warnings.push({ code: "exceeds_fund_balance", fundBalanceCents: balance });
+    const beforeCents = fundBalanceCents(ctx.funds.source.openingBalanceCents, fundRows);
+    const afterCents = beforeCents - totalCents;
+    fundBalance = { beforeCents, afterCents };
+    // Only this evaluator decides "below zero"; the UI prints it, never recomputes it.
+    if (afterCents < 0) warnings.push({ code: "exceeds_fund_balance", beforeCents, afterCents });
   }
-  const unmatched = accepted.filter((r) => r.preview.flags.includes("not_matched_to_deposit")).length;
-  if (unmatched > 0) warnings.push({ code: "unmatched_sources", count: unmatched });
   const noDonor = accepted.filter((r) => r.preview.flags.includes("no_donor")).length;
   if (noDonor > 0) warnings.push({ code: "no_donor", count: noDonor });
+  const noAccountCount = accepted.filter((r) => (r.source as LedgerTransaction).bankAccountId === null).length;
+  const differentCount = accepted.filter((r) => {
+    const account = (r.source as LedgerTransaction).bankAccountId;
+    return account !== null && account !== input.sourceBankAccountId;
+  }).length;
+  if (differentCount > 0 || noAccountCount > 0) {
+    warnings.push({ code: "gift_account_differs", differentCount, noAccountCount });
+  }
 
-  const typed = input.bankAmountCents ?? null;
   const anyRefusal = rows.some((r) => r.preview.refusal !== null);
   const response: SweepPreviewResponse = {
     rows: rows.map((r) => r.preview),
     totalCents,
     count,
     tier,
-    needsReason: tier === "manage",
     willNotifyBoard,
     thresholdCents,
     fiscalYears,
     sentStatementMonths,
     warnings,
-    typedBankAmountCents: typed,
-    differenceCents: typed === null ? null : typed - totalCents,
+    fundBalance,
     // B1: never say "go" to what create refuses (`total_too_large`, S22).
     canPost:
       count > 0 &&
       !anyRefusal &&
       !(tier === "manage" && !ctx.callerCanManage) &&
-      totalCents <= SWEEP_INT4_MAX,
+      sweepTotalFits(totalCents),
   };
   return { rows, accepted, response };
 }
@@ -579,14 +600,13 @@ export async function previewSweepBatch(
     sourceBankAccountId: string;
     destBankAccountId: string;
     sweepDate: string;
-    bankAmountCents?: number | null;
   },
   actor: { callerCanManage: boolean },
   now: Date = new Date(),
 ): Promise<{ ok: true; response: SweepPreviewResponse } | SweepFailure> {
   const context = await resolveSweepContext(db, input);
   if (!context.ok) return context;
-  const evaluation = await evaluateSweepBatch(db, input, {
+  const evaluation = await evaluateSweepBatch(db, { ...input }, {
     funds: context.funds,
     callerCanManage: actor.callerCanManage,
     now,
@@ -628,7 +648,7 @@ export async function createSweepBatch(
   const evalInput: SweepEvalInput = {
     sourceIds: input.sourceIds,
     sweepDate: input.sweepDate,
-    bankAmountCents: input.bankAmountCents,
+    sourceBankAccountId: input.sourceBankAccountId,
   };
 
   let outcome: { ok: true; response: SweepBatchCreatedResponse } | SweepFailure;
@@ -657,14 +677,11 @@ export async function createSweepBatch(
       if (summary.tier === "manage" && !actor.callerCanManage) {
         return sweepFailure(403, "manage_required", funds.labels);
       }
-      if (summary.needsReason && !input.priorYearReason) {
-        return sweepFailure(400, "reason_required", funds.labels);
-      }
-      const totalCheck = checkSweepTotal(summary.totalCents, input.bankAmountCents);
+      const totalCheck = checkExpectedTotal(summary.totalCents, input.expectedTotalCents);
       if (!totalCheck.ok) {
-        return sweepFailure(400, totalCheck.code, funds.labels, {
+        return sweepFailure(totalCheck.code === "total_changed" ? 409 : 400, totalCheck.code, funds.labels, {
           derivedCents: summary.totalCents,
-          typedCents: input.bankAmountCents,
+          expectedCents: input.expectedTotalCents,
         });
       }
 
@@ -685,6 +702,11 @@ export async function createSweepBatch(
         .orderBy(desc(ledgerCategories.isActive), asc(ledgerCategories.sortOrder), asc(ledgerCategories.id))
         .limit(1);
 
+      // How each accepted gift was confirmed in the bank: reconciled, or matched only.
+      const reconciledCount = evaluation.accepted.filter((r) =>
+        isTransactionReconciled(r.source as LedgerTransaction),
+      ).length;
+
       const transferGroupId = crypto.randomUUID();
       const insertedLegs = await tx
         .insert(ledgerTransactions)
@@ -698,7 +720,6 @@ export async function createSweepBatch(
           amountCents: summary.totalCents,
           memo: sweepLegMemo(summary.count),
           transferGroupId,
-          boardMinute: input.boardMinute,
           status: "posted",
           recordedByUserId: actor.userId,
         })
@@ -724,7 +745,6 @@ export async function createSweepBatch(
             foundationEntityId: funds.dest.entityId,
             foundationFundId: funds.dest.id,
             destBankAccountId: input.destBankAccountId,
-            boardMinute: input.boardMinute,
             status: "posted",
             recordedByUserId: actor.userId,
           },
@@ -748,15 +768,19 @@ export async function createSweepBatch(
           legId,
           count: summary.count,
           totalCents: summary.totalCents,
+          expectedTotalCents: input.expectedTotalCents,
           status: "posted",
           sweepDate: input.sweepDate,
           tier: summary.tier,
+          priorFiscalYear: summary.tier === "manage",
           fiscalYears: summary.fiscalYears,
           sentStatementMonths: summary.sentStatementMonths.map((m) => m.month),
+          balanceBeforeCents: summary.fundBalance?.beforeCents ?? null,
+          balanceAfterCents: summary.fundBalance?.afterCents ?? null,
+          reconciledCount,
+          matchedOpenCount: summary.count - reconciledCount,
         },
-        details:
-          `Itemized sweep of ${summary.count} ${summary.count === 1 ? "gift" : "gifts"} created.` +
-          (input.priorYearReason ? ` Prior-year reason: ${input.priorYearReason}` : ""),
+        details: `Itemized sweep of ${summary.count} ${summary.count === 1 ? "gift" : "gifts"} created.`,
       });
 
       return {
@@ -853,6 +877,25 @@ export async function getSweepBatchDetail(
 
   const giftDates = copies.map((c) => c.txnDate).sort();
 
+  // Derived instructions: the leg's account is the From side, the copies' the To side.
+  const accountIds = [...new Set([leg.bankAccountId, ...copies.map((c) => c.bankAccountId)].filter((v): v is string => !!v))];
+  const accountLabels = new Map<string, string>();
+  if (accountIds.length > 0) {
+    const accounts = await exec
+      .select({ id: ledgerBankAccounts.id, name: ledgerBankAccounts.name, last4: ledgerBankAccounts.last4 })
+      .from(ledgerBankAccounts)
+      .where(inArray(ledgerBankAccounts.id, accountIds));
+    for (const a of accounts) accountLabels.set(a.id, bankAccountLabel(a));
+  }
+  const labelOf = (id: string | null) => (id ? (accountLabels.get(id) ?? null) : null);
+
+  // Leg only: the copies are the Foundation side and match in "Match this batch".
+  let bankStatus: SweepBankStatus | null = null;
+  if (leg.status === "posted") {
+    if (isTransactionReconciled(leg)) bankStatus = "cleared";
+    else bankStatus = (await listMatchedTransactionIds(exec, [leg.id])).has(leg.id) ? "matched" : "waiting";
+  }
+
   return {
     legId: leg.id,
     status: leg.status,
@@ -867,9 +910,12 @@ export async function getSweepBatchDetail(
       ...copies.map((c) => getFiscalYear(new Date(c.txnDate + "T00:00:00"))),
     ]),
     approved: leg.approvedAt !== null,
-    reconciled: [leg, ...copies].some((r) => r.reconciled || r.reconciledSessionId !== null),
+    reconciled: [leg, ...copies].some(isTransactionReconciled),
     earliestGiftDate: giftDates[0],
     latestGiftDate: giftDates[giftDates.length - 1],
+    fromAccountLabel: labelOf(leg.bankAccountId),
+    toAccountLabel: labelOf(copies[0].bankAccountId),
+    bankStatus,
   };
 }
 
@@ -914,7 +960,7 @@ export async function voidSweepBatch(
     if (leg.status === "pending") return voidBlock(409, "pending_legacy", labels);
     if (leg.status === "rejected") return voidBlock(409, "already_rejected", labels);
     if (leg.approvedAt !== null) return voidBlock(409, "approved", labels);
-    if (locked.some((r) => r.reconciled || r.reconciledSessionId !== null)) {
+    if (locked.some(isTransactionReconciled)) {
       return voidBlock(409, "reconciled", labels);
     }
     const matched = await listMatchedTransactionIds(
@@ -1075,35 +1121,15 @@ export async function listSweepCandidates(
   const facts = await loadSweepFacts(exec, rows, funds.dest.entityId);
   const sweepDate = opts.sweepDate ?? easternDateString(opts.now);
   for (const source of rows) {
-    const category = source.categoryId ? (facts.categories.get(source.categoryId) ?? null) : null;
-    const mirror = category?.mirrorsCategoryId ? (facts.mirrors.get(category.mirrorsCategoryId) ?? null) : null;
-    const refusal = classifySweepRow(
-      {
-        source: {
-          id: source.id,
-          fundId: source.fundId,
-          flow: source.flow,
-          status: source.status,
-          transferGroupId: source.transferGroupId,
-          sweepLegTxnId: source.sweepLegTxnId,
-          duesPaymentId: source.duesPaymentId,
-          txnDate: source.txnDate,
-          amountCents: source.amountCents,
-          categoryId: source.categoryId,
-        },
-        category,
-        mirror,
-        hasLiveCopy: facts.liveCopyIds.has(source.id),
-        closedOut: facts.closedOutIds.has(source.id),
-      },
-      {
-        sourceFundId: funds.source.id,
-        sweepDate,
-        now: opts.now,
-        callerCanManage: opts.callerCanManage ?? true,
-        filedFiscalYears: facts.filedFiscalYears,
-      },
-    );
+    const classifyInput = toClassifyInput(source, facts);
+    const { category, mirror } = classifyInput;
+    const refusal = classifySweepRow(classifyInput, {
+      sourceFundId: funds.source.id,
+      sweepDate,
+      now: opts.now,
+      callerCanManage: opts.callerCanManage ?? true,
+      filedFiscalYears: facts.filedFiscalYears,
+    });
     const row: SweepCandidateRow = {
       sourceId: source.id,
       giftDate: source.txnDate,

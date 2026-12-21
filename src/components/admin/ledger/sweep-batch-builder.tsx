@@ -9,25 +9,30 @@ import SweepGiftList from "./sweep-gift-list";
 import SweepReviewPanel, { type SweepAccountOption } from "./sweep-review-panel";
 import SweepCloseoutDialog from "./sweep-closeout-dialog";
 import SweepUnmarkConfirm from "./sweep-unmark-confirm";
+import SweepTransferInstructions from "./sweep-transfer-instructions";
+import SweepBatchDialog from "./sweep-batch-dialog";
 import {
   DRIFT_MESSAGE,
   PREVIEW_URL,
   SWEEP_FIFO_LINE,
   canSubmitSweep,
   createSweepPostController,
+  describeSweepConfirm,
   formatSweepDate,
   formatSweepMoney,
   isFutureSweepDate,
   selectAllIds,
   type PostResult,
 } from "./sweep-builder-logic";
-import { parseDollarsToCents } from "@/lib/ledger";
 import type { FundLabels } from "@/lib/ledger-fund-labels";
 import { boardNoticeToast } from "@/lib/ledger-board-notice";
 import {
   SWEEP_BATCH_MAX,
+  SWEEP_ENTRIES_FIRST_NOTE,
+  describeBankTransfer,
   SWEEP_ERROR_COPY,
   SWEEP_ROW_REFUSAL_COPY,
+  type SweepBankTransfer,
   type SweepBatchCreatedResponse,
   type SweepCandidates,
   type SweepCloseoutRow,
@@ -50,13 +55,13 @@ export interface SweepBatchBuilderProps {
   canManage: boolean;
   /** Only passed for `ledger.manage` holders. */
   closeouts: SweepCloseoutRow[];
-  links: { sourceRegister: string; destRegister: string };
+  links: { sourceRegister: string; destRegister: string; reconciliation: string };
 }
 
 type Step = "select" | "review" | "done";
 
 type DoneState =
-  | { kind: "created"; created: SweepBatchCreatedResponse }
+  | { kind: "created"; created: SweepBatchCreatedResponse; transfer: SweepBankTransfer }
   | { kind: "neutral"; message: string };
 
 const primaryButton =
@@ -65,6 +70,21 @@ const secondaryButton =
   "border-2 border-lions-blue text-lions-blue px-6 py-3 rounded-lg font-semibold hover:bg-lions-blue/5 transition min-h-[44px] focus:outline-none focus:ring-2 focus:ring-lions-blue focus:ring-offset-2 disabled:opacity-60 inline-flex items-center justify-center";
 const linkClass =
   "text-sm font-semibold text-lions-blue hover:text-lions-blue-dark underline-offset-2 hover:underline min-h-[44px] inline-flex items-center rounded focus:outline-none focus:ring-2 focus:ring-lions-blue";
+
+function ConfirmCopy({ copy }: { copy: ReturnType<typeof describeSweepConfirm> }) {
+  return (
+    <span className="block space-y-2 text-left">
+      <span className="block">{copy.lead}</span>
+      {copy.balance && <span className="block">{copy.balance}</span>}
+      {copy.negative && (
+        <span className="block rounded-lg border-2 border-lions-gold bg-amber-50 p-2 font-semibold text-gray-900">
+          {copy.negative}
+        </span>
+      )}
+      <span className="block">{copy.tail}</span>
+    </span>
+  );
+}
 
 function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
@@ -99,9 +119,6 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
   const [sweepDate, setSweepDate] = useState(today);
   const [sourceAccountId, setSourceAccountId] = useState(props.defaultSourceAccountId);
   const [destAccountId, setDestAccountId] = useState(props.defaultDestAccountId);
-  const [bankAmountText, setBankAmountText] = useState("");
-  const [boardMinute, setBoardMinute] = useState("");
-  const [priorYearReason, setPriorYearReason] = useState("");
 
   const [preview, setPreview] = useState<SweepPreviewResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -111,17 +128,18 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState<DoneState | null>(null);
+  const [batchOpen, setBatchOpen] = useState(false);
 
   const previewSeq = useRef(0);
   const controllerRef = useRef<ReturnType<typeof createSweepPostController> | null>(null);
-
-  const typedCents = parseDollarsToCents(bankAmountText);
 
   const selectedItems = candidates.eligible.filter((r) => selected.has(r.sourceId));
   const selectedTotal = selectedItems.reduce((sum, r) => sum + r.amountCents, 0);
   const noDonorCount = candidates.eligible.filter((r) => !r.hasDonor).length;
 
   const preselectMissing = props.preselect.filter((id) => !eligibleById.has(id)).length;
+  // A presentational count of an already-classified list; it classifies nothing.
+  const waitingForBank = candidates.heldBack.filter((h) => h.refusal === "not_in_bank").length;
 
   // ---------------------------------------------------------------- selection
   function toggle(id: string) {
@@ -239,9 +257,6 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
   // --------------------------------------------------------------------- post
   const canPostNow = canSubmitSweep({
     preview,
-    typedCents,
-    boardMinute,
-    priorYearReason,
     sweepDate,
     today,
     submitting,
@@ -249,7 +264,7 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
   });
 
   async function post() {
-    if (!preview || typedCents === null) return;
+    if (!preview) return;
     // The controller holds the lock, so even a second click that beats React's
     // re-render sends nothing (B6).
     controllerRef.current ??= createSweepPostController({
@@ -267,9 +282,7 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
           sourceBankAccountId: sourceAccountId,
           destBankAccountId: destAccountId,
           sweepDate,
-          bankAmountCents: typedCents,
-          boardMinute: boardMinute.trim(),
-          ...(preview.needsReason ? { priorYearReason: priorYearReason.trim() } : {}),
+          expectedTotalCents: preview.totalCents,
         },
       });
     } finally {
@@ -281,6 +294,11 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
       case "drifted":
         setPreview(result.preview);
         setNotice(DRIFT_MESSAGE);
+        return;
+      case "stale_total":
+        // Nothing was written: keep the selection and look again in place.
+        setNotice(result.message);
+        void loadPreview({ ids: selectedIds, date: sweepDate, source: sourceAccountId, dest: destAccountId });
         return;
       case "preview_failed":
       case "fix":
@@ -299,7 +317,17 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
           if (notice.level === "info" && notice.text) toast(notice.text);
           else if (notice.level === "warning" && notice.text) toast.warning(notice.text, { duration: 15000 });
         }
-        setDone({ kind: "created", created: result.created });
+        setDone({
+          kind: "created",
+          created: result.created,
+          transfer: describeBankTransfer({
+            totalCents: result.created.totalCents,
+            count: result.created.count,
+            sweepDate,
+            fromLabel: sourceAccounts.find((a) => a.id === sourceAccountId)?.label ?? "",
+            toLabel: destAccounts.find((a) => a.id === destAccountId)?.label ?? "",
+          }),
+        });
         setStep("done");
         setSelected(new Set());
         router.refresh();
@@ -326,9 +354,7 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
     setPreviewError(null);
     setNotice(null);
     setRefreshRows(null);
-    setBankAmountText("");
-    setBoardMinute("");
-    setPriorYearReason("");
+    setBatchOpen(false);
     setSweepDate(today);
     router.refresh();
   }
@@ -339,14 +365,16 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
       <div className="rounded-2xl bg-white shadow-sm p-6 space-y-4" role="status">
         {done.kind === "created" ? (
           <>
-            <h2 className="text-lg font-semibold text-gray-900">
-              Sweep posted
-            </h2>
+            <h2 className="text-lg font-semibold text-gray-900">Sweep entries recorded</h2>
             <p className="text-sm text-gray-700">
               {done.created.count} {plural(done.created.count, "gift", "gifts")},{" "}
               {formatSweepMoney(done.created.totalCents)}.{" "}
               Each gift now has its own entry on the Foundation&apos;s books.
             </p>
+            <p role="note" className="rounded-lg border border-lions-gold bg-amber-50 p-3 text-sm font-semibold text-gray-900">
+              {SWEEP_ENTRIES_FIRST_NOTE}
+            </p>
+            <SweepTransferInstructions transfer={done.transfer} />
             {done.created.boardNotice === "failed" && (
               <p role="alert" className="rounded-lg border border-lions-gold bg-amber-50 p-3 text-sm text-gray-800">
                 {boardNoticeToast("failed").text}
@@ -366,11 +394,30 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
           <Link href={links.destRegister} className={linkClass}>
             Foundation register
           </Link>
+          {done.kind === "created" && (
+            <Link href={links.reconciliation} className={linkClass}>
+              Open bank reconciliation
+            </Link>
+          )}
         </div>
         {done.kind === "created" && (
-          <button type="button" onClick={startOver} className={secondaryButton}>
-            Sweep more gifts
-          </button>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <button type="button" onClick={() => setBatchOpen(true)} className={secondaryButton}>
+              View the batch
+            </button>
+            <button type="button" onClick={startOver} className={secondaryButton}>
+              Sweep more gifts
+            </button>
+          </div>
+        )}
+        {done.kind === "created" && (
+          <SweepBatchDialog
+            legId={done.created.legId}
+            open={batchOpen}
+            onOpenChange={setBatchOpen}
+            canManage={canManage}
+            labels={labels}
+          />
         )}
       </div>
     );
@@ -394,13 +441,6 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
           destAccountId={destAccountId}
           onSourceAccountChange={onSourceChange}
           onDestAccountChange={onDestChange}
-          bankAmountText={bankAmountText}
-          typedCents={typedCents}
-          onBankAmountChange={setBankAmountText}
-          boardMinute={boardMinute}
-          onBoardMinuteChange={setBoardMinute}
-          priorYearReason={priorYearReason}
-          onReasonChange={setPriorYearReason}
           submitting={submitting}
           canPostNow={canPostNow}
           onBack={() => {
@@ -439,13 +479,11 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
           onOpenChange={setConfirmOpen}
           title="Post this sweep to the Foundation?"
           description={
-            preview
-              ? `${preview.count} ${plural(preview.count, "gift", "gifts")}, ${formatSweepMoney(preview.totalCents)}. ${
-                  preview.willNotifyBoard
-                    ? "It posts right away and the board is emailed. A manager can void it until a bank statement clears it."
-                    : "It posts right away. A manager can void it until a bank statement clears it."
-                }`
-              : ""
+            preview ? (
+              <ConfirmCopy copy={describeSweepConfirm(preview, labels)} />
+            ) : (
+              ""
+            )
           }
           confirmLabel="Post sweep"
           onConfirm={() => {
@@ -513,7 +551,16 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
         </div>
 
         {hasEligible ? (
-          <div className="px-4 pb-4 sm:px-6">
+          <div className="px-4 pb-4 sm:px-6 space-y-3">
+            {waitingForBank > 0 && (
+              <p role="status" className="rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
+                {waitingForBank} more {plural(waitingForBank, "gift is", "gifts are")} waiting for{" "}
+                {plural(waitingForBank, "its", "their")} bank deposit to be matched.{" "}
+                <Link href={links.reconciliation} className="font-semibold text-lions-blue underline">
+                  Open bank reconciliation
+                </Link>
+              </p>
+            )}
             <SweepGiftList
               items={candidates.eligible.map((row) => ({ row }))}
               caption="Gifts ready to sweep to the Foundation"
@@ -521,8 +568,24 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
             />
           </div>
         ) : (
-          <div className="mx-4 mb-4 sm:mx-6 sm:mb-6 bg-gray-50 rounded-2xl p-10 text-center text-gray-500">
-            No gifts are waiting to be swept. When a gift is recorded in {labels.activity}, it appears here.
+          <div className="mx-4 mb-4 sm:mx-6 sm:mb-6 bg-gray-50 rounded-2xl p-10 text-center text-gray-500 space-y-2">
+            {waitingForBank > 0 ? (
+              <>
+                <p>
+                  {waitingForBank} {plural(waitingForBank, "gift is", "gifts are")} waiting for{" "}
+                  {plural(waitingForBank, "its", "their")} bank deposit to be matched. Match{" "}
+                  {plural(waitingForBank, "it", "them")} in bank reconciliation, then come back.
+                </p>
+                <Link href={links.reconciliation} className={linkClass}>
+                  Open bank reconciliation
+                </Link>
+              </>
+            ) : (
+              <p>
+                No gifts are waiting to be swept. When a gift is recorded in {labels.activity} and its bank deposit
+                is matched in reconciliation, it appears here.
+              </p>
+            )}
           </div>
         )}
 
@@ -554,7 +617,10 @@ export default function SweepBatchBuilder(props: SweepBatchBuilderProps) {
       </section>
 
       {heldItems.length > 0 && (
-        <details className="rounded-2xl bg-white shadow-sm p-4 sm:p-6">
+        <details
+          open={(!hasEligible && waitingForBank > 0) || preselectMissing > 0 || undefined}
+          className="rounded-2xl bg-white shadow-sm p-4 sm:p-6"
+        >
           <summary className="cursor-pointer min-h-[44px] flex items-center text-lg font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-lions-blue rounded">
             Held back ({heldItems.length})
           </summary>

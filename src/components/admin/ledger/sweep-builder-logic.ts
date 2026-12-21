@@ -4,13 +4,14 @@
  * from the carrier `@/lib/ledger-sweep`; nothing here types a fund name.
  */
 
-import { normalizeCorrectionReason } from "@/lib/ledger-correction";
 import type { FundLabels } from "@/lib/ledger-fund-labels";
 import {
-  BOARD_MINUTE_MAX_LEN,
   SWEEP_BATCH_MAX,
   SWEEP_ERROR_COPY,
-  SWEEP_INT4_MAX,
+  formatSweepMoney,
+  sweepTotalFits,
+  describeFundBalanceAfter,
+  describeSweepWarning,
   type FoundationReceiptState,
   type SweepBatchCreatedResponse,
   type SweepErrorBody,
@@ -19,14 +20,9 @@ import {
   type SweepRowRefusal,
 } from "@/lib/ledger-sweep";
 
-export { BOARD_MINUTE_MAX_LEN };
-
-function money(cents: number): string {
-  return `$${(Math.abs(cents) / 100).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
+/** The carrier's signed formatter (`-$16.00`); one spelling, re-exported. */
+export { formatSweepMoney };
+const money = formatSweepMoney;
 
 /** "Mar 4, 2026" from "2026-03-04", with no Date-in-local-time hazard. */
 export function formatSweepDate(isoDate: string): string {
@@ -39,13 +35,11 @@ export function formatSweepDate(isoDate: string): string {
   });
 }
 
-export const formatSweepMoney = money;
-
 // ---------------------------------------------------------------------------
 // Date (B5)
 // ---------------------------------------------------------------------------
 
-/** A sweep is recorded after the money moves; both strings are YYYY-MM-DD (Eastern today). */
+/** The entries are booked on the sweep date, so it cannot be after today; both strings are YYYY-MM-DD (Eastern today). */
 export function isFutureSweepDate(sweepDate: string, today: string): boolean {
   return sweepDate > today;
 }
@@ -55,14 +49,14 @@ export function isFutureSweepDate(sweepDate: string, today: string): boolean {
 // ---------------------------------------------------------------------------
 
 export interface SweepTierLine {
-  /** Posts now, or waits for the board. */
+  /** Posts now; says whether the board is emailed. */
   statusLine: string;
-  /** Present only when the batch needs the Manage Ledger permission and a reason. */
+  /** Present only when the batch needs the Manage Ledger permission. */
   tierLine: string | null;
 }
 
 /**
- * The tier, needs-reason and pending/posted text, or null. Null for a preview
+ * The tier and posted text, or null. Null for a preview
  * with no accepted gift (`count === 0`), which includes an all-refused one: the
  * server's tier is read over refused rows on purpose (a record-only caller must
  * still see `manage`), so it must never be printed for a batch that is not one.
@@ -71,11 +65,11 @@ export function sweepTierLine(preview: SweepPreviewResponse): SweepTierLine | nu
   if (preview.count === 0) return null;
   const statusLine =
     preview.willNotifyBoard
-      ? `This sweep is more than the large payment notice threshold of ${money(preview.thresholdCents)}, so it posts right away and the board is emailed.`
-      : `This sweep posts right away. It is within the notice threshold of ${money(preview.thresholdCents)}, so no email is sent.`;
+      ? `The entries post right away, and the board is emailed because the total is more than the large payment notice threshold of ${money(preview.thresholdCents)}.`
+      : `The entries post right away. The total is within the notice threshold of ${money(preview.thresholdCents)}, so no email is sent.`;
   const tierLine =
-    preview.tier === "manage" || preview.needsReason
-      ? "It includes a gift, or a sweep date, from an earlier fiscal year. That needs the Manage Ledger permission and a reason."
+    preview.tier === "manage"
+      ? "It includes a gift, or a sweep date, from an earlier fiscal year. That needs the Manage Ledger permission."
       : null;
   return { statusLine, tierLine };
 }
@@ -104,7 +98,7 @@ export function reviewSignature(preview: SweepPreviewResponse): string {
     count: preview.count,
     willNotifyBoard: preview.willNotifyBoard,
     tier: preview.tier,
-    needsReason: preview.needsReason,
+    fundBalance: preview.fundBalance,
     canPost: preview.canPost,
     fiscalYears: preview.fiscalYears,
     sentStatementMonths: preview.sentStatementMonths,
@@ -124,10 +118,6 @@ export const DRIFT_MESSAGE = "The list changed while you were reviewing. Check i
 
 export interface SweepSubmitState {
   preview: SweepPreviewResponse | null;
-  /** The typed bank amount parsed by `parseDollarsToCents`; null when empty or invalid. */
-  typedCents: number | null;
-  boardMinute: string;
-  priorYearReason: string;
   sweepDate: string;
   today: string;
   submitting: boolean;
@@ -137,23 +127,9 @@ export interface SweepSubmitState {
 export function canSubmitSweep(s: SweepSubmitState): boolean {
   const p = s.preview;
   if (!p || s.submitting || s.previewLoading) return false;
-  if (!p.canPost || p.count === 0 || p.totalCents > SWEEP_INT4_MAX) return false;
-  if (s.typedCents === null || s.typedCents !== p.totalCents) return false;
-  const minute = s.boardMinute.trim();
-  if (minute === "" || minute.length > BOARD_MINUTE_MAX_LEN) return false;
-  if (p.needsReason && !normalizeCorrectionReason(s.priorYearReason).ok) return false;
+  if (!p.canPost || p.count === 0 || !sweepTotalFits(p.totalCents)) return false;
   if (!s.sweepDate || isFutureSweepDate(s.sweepDate, s.today)) return false;
   return true;
-}
-
-/** Live "the bank amount is $X more or less than the gifts" sentence, or null. */
-export function describeBankDifference(totalCents: number, typedCents: number | null): string | null {
-  if (typedCents === null) return null;
-  const diff = typedCents - totalCents;
-  if (diff === 0) return null;
-  return diff > 0
-    ? `That is ${money(diff)} more than the selected gifts total.`
-    : `That is ${money(-diff)} less than the selected gifts total.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -161,7 +137,7 @@ export function describeBankDifference(totalCents: number, typedCents: number | 
 // ---------------------------------------------------------------------------
 
 /** What each server code means to the builder. A new code is a compile error. */
-export const CREATE_CODE_KIND: Record<SweepErrorCode, "fix" | "denied" | "refresh" | "claimed"> = {
+export const CREATE_CODE_KIND: Record<SweepErrorCode, "fix" | "denied" | "refresh" | "claimed" | "stale"> = {
   invalid_body: "fix",
   invalid_id: "fix",
   no_rows: "fix",
@@ -170,13 +146,12 @@ export const CREATE_CODE_KIND: Record<SweepErrorCode, "fix" | "denied" | "refres
   invalid_date: "fix",
   future_date: "fix",
   invalid_amount: "fix",
-  minute_required: "fix",
   reason_required: "fix",
   bank_account_invalid: "fix",
   fund_not_found: "fix",
   direction_denied: "fix",
   use_sweep_batch: "fix",
-  total_mismatch: "fix",
+  total_changed: "stale",
   total_too_large: "fix",
   manage_required: "denied",
   rows_refused: "refresh",
@@ -190,6 +165,8 @@ export type CreateFailure =
   | { kind: "verify" }
   /** Someone else got there first, or rows were refused: refresh the list. */
   | { kind: "refresh"; message: string; rows: { sourceId: string; code: SweepRowRefusal }[] }
+  /** The server's total moved since the page showed it; nothing was written. */
+  | { kind: "stale_total"; message: string }
   /** The treasurer can fix an input and post again. */
   | { kind: "fix"; message: string }
   | { kind: "denied"; message: string };
@@ -231,13 +208,15 @@ export function interpretCreateFailure(input: {
       return { kind: "refresh", message: SWEEP_ERROR_COPY.rows_refused(labels), rows: body.rows ?? [] };
     case "denied":
       return { kind: "denied", message };
-    case "fix":
-      if (body.code === "total_mismatch" && body.derivedCents !== undefined && body.typedCents !== undefined) {
+    case "stale":
+      if (body.derivedCents !== undefined && body.expectedCents !== undefined) {
         return {
-          kind: "fix",
-          message: `${message} The gifts total ${money(body.derivedCents)}; you entered ${money(body.typedCents)}.`,
+          kind: "stale_total",
+          message: `${message} The gifts now total ${money(body.derivedCents)}; you reviewed ${money(body.expectedCents)}.`,
         };
       }
+      return { kind: "stale_total", message };
+    case "fix":
       return { kind: "fix", message };
     default: {
       const _exhaustive: never = kind;
@@ -272,9 +251,8 @@ export interface SweepPostBody {
   sourceBankAccountId: string;
   destBankAccountId: string;
   sweepDate: string;
-  bankAmountCents: number;
-  boardMinute: string;
-  priorYearReason?: string;
+  /** The total of the latest preview, which is the figure on screen (typed by nobody). */
+  expectedTotalCents: number;
 }
 
 export type PostResult =
@@ -283,6 +261,7 @@ export type PostResult =
   | { kind: "preview_failed"; message: string }
   | { kind: "created"; created: SweepBatchCreatedResponse }
   | { kind: "fix"; message: string }
+  | { kind: "stale_total"; message: string }
   | { kind: "denied"; message: string }
   | { kind: "refresh"; message: string; rows: { sourceId: string; code: SweepRowRefusal }[] }
   | { kind: "already_in_batch"; message: string }
@@ -378,6 +357,7 @@ export function createSweepPostController(deps: { fetch: FetchLike; labels: Fund
           }
           case "refresh":
             return outcome;
+          case "stale_total":
           case "fix":
           case "denied":
             return outcome;
@@ -427,3 +407,35 @@ export function describeFoundationReceipt(state: FoundationReceiptState, receipt
 
 export const SWEEP_FIFO_LINE =
   "Dollars age oldest-first, so a gift can show here as unswept while its dollars have already been counted as spent.";
+
+// ---------------------------------------------------------------------------
+// Confirm dialog sentences
+// ---------------------------------------------------------------------------
+
+export interface SweepConfirmCopy {
+  /** "N gifts, $X. The entries post right away[ and the board is emailed]. ..." */
+  lead: string;
+  /** What the fund will be afterward; null when nothing is accepted. */
+  balance: string | null;
+  /** The amber sentence, only when the server warned the sweep goes below zero. */
+  negative: string | null;
+  tail: string;
+}
+
+/**
+ * The confirm dialog's sentences, derived only from the preview. Whether the
+ * balance goes below zero is the server's call (the `exceeds_fund_balance`
+ * warning); nothing here compares a balance to zero.
+ */
+export function describeSweepConfirm(preview: SweepPreviewResponse, labels: FundLabels): SweepConfirmCopy {
+  const gifts = preview.count === 1 ? "gift" : "gifts";
+  const warning = preview.warnings.find((w) => w.code === "exceeds_fund_balance");
+  return {
+    lead: `${preview.count} ${gifts}, ${money(preview.totalCents)}. The entries post right away${
+      preview.willNotifyBoard ? " and the board is emailed" : ""
+    }. A manager can void the batch until a bank statement clears it.`,
+    balance: describeFundBalanceAfter(preview.fundBalance, labels),
+    negative: warning ? describeSweepWarning(warning, labels) : null,
+    tail: "The money does not move until you make the transfer.",
+  };
+}

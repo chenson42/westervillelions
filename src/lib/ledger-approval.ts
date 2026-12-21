@@ -3,7 +3,7 @@
  * (DECISION-130). The file name is historical; it is not renamed to avoid churn.
  *
  * Kept because live code still imports it:
- *   - BOARD_MINUTE_MAX_LEN (sweep creation citation, budget approvals);
+ *   - BOARD_MINUTE_MAX_LEN (budget approvals; itemized sweeps carry no minute since DECISION-133);
  *   - classifyDecisionGroup() (void of a sweep batch);
  *   - displayDeciderName() (void of a batch, and the large-payment notice).
  *
@@ -12,8 +12,8 @@
 
 /**
  * Longest board-minute reference any ledger write accepts. Defined here, once
- * (B-195): the sweep module, the budget-approvals route and the transaction
- * form import it, and a scan fails a second
+ * (B-195): the budget-approvals route (and any other ledger write that takes a
+ * minute) imports it, and a scan fails a second
  * `const BOARD_MINUTE_MAX_LEN` anywhere in non-test `src`.
  */
 export const BOARD_MINUTE_MAX_LEN = 500;

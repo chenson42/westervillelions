@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import LedgerDialogShell from "./ledger-dialog-shell";
 import CorrectionReasonField from "./correction-reason-field";
 import SweepBatchSummary from "./sweep-batch-summary";
+import SweepTransferInstructions from "./sweep-transfer-instructions";
 import { isDeleteSubmittable } from "./correction-dialog-logic";
 import {
   SWEEP_BATCH_LOAD_ERROR,
@@ -19,7 +20,9 @@ import {
 import type { FundLabels } from "@/lib/ledger-fund-labels";
 import {
   REASON_LIMITS,
+  SWEEP_BANK_STATUS_COPY,
   SWEEP_VOID_BLOCK_COPY,
+  describeBankTransfer,
   sweepBatchNextStep,
   type SweepBatchDetail,
   type SweepVoidResponse,
@@ -96,6 +99,24 @@ export function SweepBatchDialogBody(props: SweepBatchDialogBodyProps) {
       </div>
 
       <p className="text-sm text-gray-700">{sweepBatchNextStep(state)}</p>
+
+      {detail.bankStatus && (
+        <p className="text-sm font-medium text-gray-800" data-testid="sweep-bank-status">
+          {SWEEP_BANK_STATUS_COPY[detail.bankStatus]}
+        </p>
+      )}
+
+      {detail.bankStatus === "waiting" && (
+        <SweepTransferInstructions
+          transfer={describeBankTransfer({
+            totalCents: detail.totalCents,
+            count: detail.count,
+            sweepDate: detail.sweepDate,
+            fromLabel: detail.fromAccountLabel ?? "No bank account recorded",
+            toLabel: detail.toAccountLabel ?? "No bank account recorded",
+          })}
+        />
+      )}
 
       {clearedCopy && (
         <p role="note" className="rounded-lg bg-amber-50 p-3 text-sm text-gray-800">

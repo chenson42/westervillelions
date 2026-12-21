@@ -7,10 +7,11 @@
  * can show the whole selection at once. The SAME evaluator as the create route
  * (evaluateSweepBatch), so a preview and a create agree on every refusal.
  *
- * Request: SweepPreviewRequest. Response: SweepPreviewResponse
- * (src/lib/ledger-sweep.ts). 400 invalid_body | invalid_id | no_rows |
- * batch_too_large | duplicate_ids | invalid_date | future_date | invalid_amount |
- * bank_account_invalid; 403 direction_denied; 404 fund_not_found.
+ * Request: SweepPreviewRequest (`expectedTotalCents` and the legacy keys are
+ * tolerated and ignored). Response: SweepPreviewResponse (src/lib/ledger-sweep.ts),
+ * including the Public Funds balance before and after. 400 invalid_body |
+ * invalid_id | no_rows | batch_too_large | duplicate_ids | invalid_date |
+ * future_date | bank_account_invalid; 403 direction_denied; 404 fund_not_found.
  */
 
 import { NextRequest, NextResponse } from "next/server";

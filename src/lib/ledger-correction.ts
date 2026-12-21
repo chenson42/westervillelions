@@ -404,7 +404,7 @@ export interface CorrectionErrorBody {
 // ---------------------------------------------------------------------------
 
 export function ratchetWarning(labels: FundLabels = DEFAULT_FUND_LABELS): string {
-  return `This cannot be moved back. Money in ${labels.activity} can only leave through a minuted sweep to the Foundation. If you move the wrong entry, the fix is to delete and re-enter it, or to reopen its reconciliation session first if it has been reconciled.`;
+  return `This cannot be moved back. Money in ${labels.activity} can only leave through a sweep to the Foundation. If you move the wrong entry, the fix is to delete and re-enter it, or to reopen its reconciliation session first if it has been reconciled.`;
 }
 
 export const RECONCILED_WARNING =
@@ -469,11 +469,11 @@ export const CROSS_ENTITY_MANAGE_REQUIRED_MESSAGE =
   "Moving an entry to the other entity needs the Manage Ledger permission (held by the Admin role).";
 
 export function crossEntityRatchetReceiptSent(labels: FundLabels = DEFAULT_FUND_LABELS): string {
-  return `This cannot be moved back. The Club's ${labels.activity} can only send money to the Foundation through a minuted sweep, and because a receipt has already gone to the donor, this entry can no longer be deleted; correcting it later means a refund entry.`;
+  return `This cannot be moved back. The Club's ${labels.activity} can only send money to the Foundation through a sweep to the Foundation, and because a receipt has already gone to the donor, this entry can no longer be deleted; correcting it later means a refund entry.`;
 }
 
 export function crossEntityRatchetNoReceipt(labels: FundLabels = DEFAULT_FUND_LABELS): string {
-  return `This cannot be moved back. The Club's ${labels.activity} can only send money to the Foundation through a minuted sweep. If you move the wrong entry, delete it and enter the gift on the correct register.`;
+  return `This cannot be moved back. The Club's ${labels.activity} can only send money to the Foundation through a sweep to the Foundation. If you move the wrong entry, delete it and enter the gift on the correct register.`;
 }
 
 export const RECEIPT_SENT_WARNING =

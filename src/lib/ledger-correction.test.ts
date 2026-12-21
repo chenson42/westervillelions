@@ -533,7 +533,7 @@ describe("buildMoveWarnings (C12)", () => {
       {
         code: "ratchet",
         message:
-          "This cannot be moved back. Money in Activity Fund can only leave through a minuted sweep to the Foundation. If you move the wrong entry, the fix is to delete and re-enter it, or to reopen its reconciliation session first if it has been reconciled.",
+          "This cannot be moved back. Money in Activity Fund can only leave through a sweep to the Foundation. If you move the wrong entry, the fix is to delete and re-enter it, or to reopen its reconciliation session first if it has been reconciled.",
       },
       {
         code: "reconciled",
@@ -566,7 +566,7 @@ describe("buildMoveWarnings (C12)", () => {
     const w = cross();
     expect(codes(w)).toEqual(["ratchet", "receipt_sent", "reports_change", "reconciliation_pending", "sweep_not_automatic"]);
     expect(w[0].message).toBe(
-      "This cannot be moved back. The Club's Activity Fund can only send money to the Foundation through a minuted sweep, and because a receipt has already gone to the donor, this entry can no longer be deleted; correcting it later means a refund entry.",
+      "This cannot be moved back. The Club's Activity Fund can only send money to the Foundation through a sweep to the Foundation, and because a receipt has already gone to the donor, this entry can no longer be deleted; correcting it later means a refund entry.",
     );
     expect(w[1].message).toContain("still names the Foundation as the issuer");
     expect(w[1].message).toContain("whoever advises the club on tax matters");

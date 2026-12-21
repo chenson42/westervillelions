@@ -2,7 +2,7 @@ import { sweepLegMemo, type SweepBatchDetail } from "@/lib/ledger-sweep";
 import { formatSweepDate, formatSweepMoney } from "./sweep-builder-logic";
 
 /**
- * What an approver (or anyone who opens a batch) reads about an itemized sweep:
+ * What anyone who opens a batch reads about an itemized sweep:
  * the generated memo, count, total, sweep date, the span of the gifts' dates,
  * fiscal years, a line per category, the recorder and the board minute
  * (B-172 Increment 2b, B8). One component for the Approvals card, the table row

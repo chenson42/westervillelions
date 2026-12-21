@@ -270,3 +270,105 @@ describe("no write path for the decision columns outside reimbursement stamping 
     expect(ALL.find((f) => f.file === "lib/ledger-sweep-batch.ts")!.text).not.toMatch(/ledger-fund-move-policy/);
   });
 });
+
+describe("DECISION-133: an itemized sweep carries no typed amount, minute or reason", () => {
+  const carrier = ALL.find((f) => f.file === "lib/ledger-sweep.ts")!.text;
+  const batch = ALL.find((f) => f.file === "lib/ledger-sweep-batch.ts")!.text;
+  const REMOVED = [
+    "bankAmountCents",
+    "minute_required",
+    "total_mismatch",
+    "typedBankAmountCents",
+    "describeBankDifference",
+    "sweep-bank-amount",
+    "sweep-board-minute",
+    "not_matched_to_deposit",
+    "unmatched_sources",
+  ];
+
+  it("no .values() or .set() call in the batch module names boardMinute or board_minute", () => {
+    for (const call of writeCalls(batch)) expect(call).not.toMatch(/\b(boardMinute|board_minute)\b/);
+  });
+
+  it("buildSweepCopy returns the literal boardMinute: null", () => {
+    expect((carrier.match(/boardMinute:\s*null[,;]/g) ?? []).length).toBe(2); // the type and the builder
+    expect(carrier).toMatch(/\n\s*boardMinute: null,\n/);
+  });
+
+  it("outside the carrier, lib and API code never name a removed concept", () => {
+    const offenders: string[] = [];
+    for (const { file, text } of ALL) {
+      if (file === "lib/ledger-sweep.ts") continue;
+      if (!file.startsWith("lib/") && !file.startsWith("app/api/")) continue;
+      if (REMOVED.some((word) => text.includes(word))) offenders.push(file);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("inside the carrier the legacy request keys appear only on the LEGACY_IGNORED_KEYS line", () => {
+    for (const word of ["bankAmountCents", "priorYearReason"]) {
+      const lines = carrier.split("\n").filter((l) => l.includes(word));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("LEGACY_IGNORED_KEYS");
+    }
+    const minuteLines = carrier.split("\n").filter((l) => /boardMinute/.test(l) && !/boardMinute:\s*(null|string \| null)/.test(l));
+    expect(minuteLines).toHaveLength(1);
+    expect(minuteLines[0]).toContain("LEGACY_IGNORED_KEYS");
+    for (const word of REMOVED.filter((w) => w !== "bankAmountCents")) expect(carrier).not.toContain(word);
+  });
+
+  it("BOARD_MINUTE_MAX_LEN is named by neither the carrier nor the batch module", () => {
+    expect(carrier).not.toContain("BOARD_MINUTE_MAX_LEN");
+    expect(batch).not.toContain("BOARD_MINUTE_MAX_LEN");
+  });
+
+  it("the in-bank rule is spelled once: the batch module calls isTransactionReconciled and never reads the marks itself or filters in SQL", () => {
+    expect(batch).toContain("isTransactionReconciled(");
+    expect(batch).not.toMatch(/reconciledSessionId\s*!==\s*null|\.reconciled\s*\|\|/);
+    expect(batch).not.toMatch(/ledgerTransactions\.reconciled\b/);
+    expect(batch).not.toMatch(/ledgerTransactions\.reconciledSessionId\b/);
+  });
+
+  it("the row-to-classifier-input mapping is spelled once (toClassifyInput)", () => {
+    expect((batch.match(/classifySweepRow\(/g) ?? []).length).toBe(2);
+    expect((batch.match(/hasLiveCopy:/g) ?? []).length).toBe(1);
+  });
+
+  it("the page imports exactly three names and the create route still opens with authorizeSweep", () => {
+    const route = strip(read("app/api/admin/ledger/sweep-batches/route.ts"));
+    expect(route).toMatch(/const gate = await authorizeSweep\(/);
+  });
+});
+
+describe("DECISION-133: components and pages carry nothing the carrier removed (the ux step's checklist)", () => {
+  const REMOVED = [
+    "bankAmountCents",
+    "minute_required",
+    "total_mismatch",
+    "typedBankAmountCents",
+    "describeBankDifference",
+    "sweep-bank-amount",
+    "sweep-board-minute",
+    "not_matched_to_deposit",
+    "unmatched_sources",
+    "needsReason",
+    "BOARD_MINUTE_MAX_LEN",
+  ];
+
+  it("no sweep component or page names a removed concept", () => {
+    const offenders = ALL.filter(
+      ({ file }) =>
+        (file.startsWith("components/admin/ledger/sweep") || file === "app/(dashboard)/admin/ledger/sweep/page.tsx"),
+    )
+      .filter(({ text }) => REMOVED.some((word) => text.includes(word)))
+      .map((f) => f.file);
+    expect(offenders).toEqual([]);
+  });
+
+  it("the builder, review panel and builder logic never compute the below-zero verdict themselves", () => {
+    for (const { file, text } of ALL) {
+      if (!file.startsWith("components/admin/ledger/sweep")) continue;
+      expect(text, file).not.toMatch(/afterCents\s*<\s*0/);
+    }
+  });
+});

@@ -1,9 +1,6 @@
 "use client";
 
-import CorrectionReasonField from "./correction-reason-field";
 import {
-  BOARD_MINUTE_MAX_LEN,
-  describeBankDifference,
   describeFoundationReceipt,
   formatSweepDate,
   formatSweepMoney,
@@ -12,9 +9,8 @@ import {
 import { fiscalYearLabel } from "@/lib/fiscal-year";
 import type { FundLabels } from "@/lib/ledger-fund-labels";
 import {
-  REASON_LIMITS,
   SWEEP_ERROR_COPY,
-  SWEEP_INT4_MAX,
+  sweepTotalFits,
   SWEEP_ROW_FLAG_COPY,
   SWEEP_ROW_REFUSAL_COPY,
   describeSentStatementMonth,
@@ -44,13 +40,6 @@ export interface SweepReviewPanelProps {
   destAccountId: string;
   onSourceAccountChange: (id: string) => void;
   onDestAccountChange: (id: string) => void;
-  bankAmountText: string;
-  typedCents: number | null;
-  onBankAmountChange: (value: string) => void;
-  boardMinute: string;
-  onBoardMinuteChange: (value: string) => void;
-  priorYearReason: string;
-  onReasonChange: (value: string) => void;
   submitting: boolean;
   canPostNow: boolean;
   onBack: () => void;
@@ -70,9 +59,9 @@ export default function SweepReviewPanel(props: SweepReviewPanelProps) {
   const tier = preview ? sweepTierLine(preview) : null;
   const refusedRows = preview ? preview.rows.filter((r) => r.refusal !== null) : [];
   const accepted = preview ? preview.rows.filter((r) => r.refusal === null) : [];
-  const tooLarge = preview ? preview.totalCents > SWEEP_INT4_MAX : false;
-  const difference = preview ? describeBankDifference(preview.totalCents, props.typedCents) : null;
-  const bankInvalid = props.bankAmountText.trim() !== "" && props.typedCents === null;
+  const tooLarge = preview ? !sweepTotalFits(preview.totalCents) : false;
+  const negativeBalance = preview ? preview.warnings.find((w) => w.code === "exceeds_fund_balance") : undefined;
+  const otherWarnings = preview ? preview.warnings.filter((w) => w.code !== "exceeds_fund_balance") : [];
 
   return (
     <div className="space-y-6">
@@ -118,6 +107,19 @@ export default function SweepReviewPanel(props: SweepReviewPanelProps) {
               </div>
             </dl>
 
+            {negativeBalance && (
+              <div
+                role="alert"
+                className="rounded-lg border-2 border-lions-gold bg-amber-50 p-3 text-sm font-semibold text-gray-900 space-y-1"
+              >
+                <p>{describeSweepWarning(negativeBalance, labels)}</p>
+                <p>
+                  Sweeping gifts that were already spent is allowed; the books will show the negative balance until
+                  it is covered.
+                </p>
+              </div>
+            )}
+
             {tooLarge && (
               <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
                 {SWEEP_ERROR_COPY.total_too_large(labels)}
@@ -147,9 +149,9 @@ export default function SweepReviewPanel(props: SweepReviewPanelProps) {
               </div>
             )}
 
-            {preview.warnings.length > 0 && (
+            {otherWarnings.length > 0 && (
               <ul className="space-y-2" aria-label="Things to know">
-                {preview.warnings.map((w, i) => (
+                {otherWarnings.map((w, i) => (
                   <li key={`${w.code}-${i}`} className="rounded-lg bg-gray-50 p-3 text-sm text-gray-700">
                     {describeSweepWarning(w, labels)}
                   </li>
@@ -213,7 +215,7 @@ export default function SweepReviewPanel(props: SweepReviewPanelProps) {
           if (props.canPostNow && !props.submitting) props.onPost();
         }}
       >
-        <h2 className="text-lg font-semibold text-gray-900">Record the sweep</h2>
+        <h2 className="text-lg font-semibold text-gray-900">Date and accounts</h2>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
@@ -230,29 +232,7 @@ export default function SweepReviewPanel(props: SweepReviewPanelProps) {
               onChange={(e) => props.onSweepDateChange(e.target.value)}
               className={inputClass}
             />
-            <p className="mt-1 text-xs text-gray-500">The day the money moved. It cannot be in the future.</p>
-          </div>
-          <div>
-            <label htmlFor="sweep-bank-amount" className="block text-sm font-medium text-gray-700 mb-1">
-              Amount that reached the bank
-            </label>
-            <input
-              id="sweep-bank-amount"
-              type="text"
-              inputMode="decimal"
-              autoComplete="off"
-              value={props.bankAmountText}
-              disabled={props.submitting}
-              onChange={(e) => props.onBankAmountChange(e.target.value)}
-              placeholder="0.00"
-              aria-describedby="sweep-bank-amount-help"
-              className={inputClass}
-            />
-            <p id="sweep-bank-amount-help" className="mt-1 text-xs text-gray-500">
-              {bankInvalid
-                ? "Enter dollars and cents, for example 1,234.56."
-                : (difference ?? "It must equal the total of the selected gifts.")}
-            </p>
+            <p className="mt-1 text-xs text-gray-500">The day the entries are booked. Make the bank transfer the same day. It cannot be in the future.</p>
           </div>
           <div>
             <label htmlFor="sweep-source-account" className="block text-sm font-medium text-gray-700 mb-1">
@@ -292,41 +272,10 @@ export default function SweepReviewPanel(props: SweepReviewPanelProps) {
           </div>
         </div>
 
-        <div>
-          <label htmlFor="sweep-board-minute" className="block text-sm font-medium text-gray-700 mb-1">
-            Board-minute reference <span className="text-red-600" aria-hidden="true">*</span>
-            <span className="sr-only"> (required)</span>
-          </label>
-          <input
-            id="sweep-board-minute"
-            type="text"
-            value={props.boardMinute}
-            maxLength={BOARD_MINUTE_MAX_LEN}
-            disabled={props.submitting}
-            onChange={(e) => props.onBoardMinuteChange(e.target.value)}
-            placeholder="e.g., Motion passed at the October meeting"
-            className={inputClass}
-          />
-          <p className="mt-1 text-xs text-gray-500">The board meeting minute or motion that authorized this sweep.</p>
-        </div>
-
-        {preview && preview.count > 0 && preview.needsReason && (
-          <CorrectionReasonField
-            id="sweep-prior-year-reason"
-            value={props.priorYearReason}
-            onChange={props.onReasonChange}
-            min={REASON_LIMITS.min}
-            max={REASON_LIMITS.max}
-            disabled={props.submitting}
-            label="Reason for sweeping an earlier fiscal year"
-            helpText="Why are these gifts being swept now? Do not type a donor's name."
-          />
-        )}
-
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end sm:items-center">
-          {props.submitting && (
+          {props.submitting && preview?.willNotifyBoard && (
             <p role="status" className="text-sm text-gray-600 sm:mr-auto">
-              This can take up to half a minute while the board is told.
+              This can take a few seconds while the board is emailed.
             </p>
           )}
           <button type="button" onClick={props.onBack} disabled={props.submitting} className={secondaryButton}>

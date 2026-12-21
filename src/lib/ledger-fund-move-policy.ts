@@ -29,8 +29,9 @@
  * never in the Foundation's account) but DENIED by checkTransferDirection()
  * (the one-way valve: a movement of value). The cell the sweep owns
  * (activity -> charitable, cross-entity) is DENIED here as
- * `club_to_foundation_not_supported`: the sweep's board-minute is what gates
- * Club money reaching the Foundation, and a move must not be a way around it.
+ * `club_to_foundation_not_supported`: the sweep (bank-confirmed gifts, an
+ * audited batch, the large-payment notice) is what carries Club money to the
+ * Foundation, and a move must not be a way around it.
  * The mutual-exclusion test (no pair allowed by both policies) must stay green.
  */
 

@@ -50,7 +50,9 @@ describe("Treasury guide fund labels", () => {
     for (const phrase of [
       "Sweeping to the Foundation",
       "Held back",
-      "amount that reached the bank",
+      "bank deposit",
+      "After you post: make the transfer",
+      "Month ends",
       "Board notice",
       "An approved batch cannot be voided",
       "Record a correcting entry on each book",
@@ -62,6 +64,10 @@ describe("Treasury guide fund labels", () => {
       expect(t).toContain(phrase);
     }
     expect(t).toMatch(/says\W+Emailed\W+, never\W+Delivered/);
+    expect(t.toLowerCase()).toContain("the money has not moved until you make the transfer");
+    expect(t).not.toContain("board-minute");
+    expect(t).not.toContain("amount that reached the bank");
+    expect(t).not.toMatch(/lump/i);
   });
 
   it("the flipped sentences are gone from the register and Zeffy sections (B17)", () => {
@@ -71,7 +77,9 @@ describe("Treasury guide fund labels", () => {
       expect(t).not.toContain("with no donor attached");
     }
     const b = text(<BooksRegisterSection labels={CUSTOM} />);
-    expect(b).toContain("Sweep to the Foundation page with that gift already ticked");
+    expect(b).toContain("open the sweep page and tick it");
+    expect(b).not.toContain("board-minute");
+    expect(b).not.toContain("minuted");
     expect(text(<ZeffyFundRoutingSection labels={CUSTOM} />)).toContain("How a sweep works");
   });
 });

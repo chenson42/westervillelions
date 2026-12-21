@@ -44,7 +44,7 @@ describe("the lump sweep UI is retired", () => {
     expect(dialog.text).not.toContain("crossEntityContext");
   });
 
-  it("the Move dialog's 'Record sweep now' goes to the builder", () => {
+  it("the Move dialog's 'Open the sweep page' link goes to the builder", () => {
     const move = FILES.find((f) => f.file === "components/admin/ledger/move-transaction-dialog.tsx")!;
     expect(move.text).toContain("sweepBuilderHref");
   });

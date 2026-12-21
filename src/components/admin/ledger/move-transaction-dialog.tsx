@@ -159,8 +159,8 @@ export function MoveDialogBody(props: MoveDialogBodyProps) {
         </div>
         {result.sweepSuggested && (
           <p className="mt-3 text-sm text-gray-600">
-            Moving did not sweep anything. Once the money has actually been moved, record the sweep
-            to the Foundation; you will enter the board-minute reference yourself.
+            Moving did not sweep anything. The gift can be swept once its bank deposit is matched in
+            bank reconciliation. Then record the sweep.
           </p>
         )}
         <div className="mt-4 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
@@ -172,7 +172,7 @@ export function MoveDialogBody(props: MoveDialogBodyProps) {
               href={sweepBuilderHref([result.id])}
               className={primaryButton}
             >
-              Record sweep now
+              Open the sweep page
             </Link>
           )}
         </div>

@@ -145,8 +145,8 @@ export default function BooksRegisterSection({ labels }: { labels: FundLabels })
           before and after.
         </li>
         <li>
-          <span className="font-semibold">A move cannot be undone.</span> Money in {labels.activity}
-          leaves only through a minuted sweep. If you move the wrong entry within the Club, delete and
+          <span className="font-semibold">A move cannot be undone.</span> Money in {labels.activity}{" "}
+          leaves only through a sweep to the Foundation. If you move the wrong entry within the Club, delete and
           re-enter it (or reopen its reconciliation session first if it was reconciled).
         </li>
         <li>
@@ -159,11 +159,10 @@ export default function BooksRegisterSection({ labels }: { labels: FundLabels })
           changed and you will be offered a corrected resend. Nothing is sent automatically.
         </li>
         <li>
-          <span className="font-semibold">Moving does not sweep anything.</span> Once the money has
-          actually been moved, choose <span className="font-semibold">Record sweep now</span> to open
-          the Sweep to the Foundation page with that gift already ticked. You review the batch, type
-          the amount that reached the bank and the board-minute reference yourself; see Sweeping to
-          the Foundation below.
+          <span className="font-semibold">Moving does not sweep anything.</span> Once the
+          gift&rsquo;s bank deposit has been matched in bank reconciliation, open{" "}
+          <span className="font-semibold">the sweep page</span> and tick it. You review the batch and
+          post; no amount or minute is typed. See Sweeping to the Foundation below.
         </li>
         <li>
           Approved, rejected, pending, transfer and dues-posted entries cannot be moved. Expense

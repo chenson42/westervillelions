@@ -51,7 +51,7 @@ function builder(over: Partial<SweepBatchBuilderProps> = {}) {
     today: "2026-10-19",
     canManage: false,
     closeouts: [],
-    links: { sourceRegister: "/r1", destRegister: "/r2" },
+    links: { sourceRegister: "/r1", destRegister: "/r2", reconciliation: "/admin/ledger/reconciliation" },
     ...over,
   };
   return renderToStaticMarkup(<SweepBatchBuilder {...props} />);
@@ -116,8 +116,52 @@ describe("select step", () => {
     const html = builder({ candidates: { eligible: [], heldBack: [], inPendingBatch: [] } });
     expect(html).toContain("bg-gray-50 rounded-2xl p-10 text-center text-gray-500");
     expect(html).toContain("No gifts are waiting to be swept");
+    expect(html).toContain("its bank deposit");
     expect(html).toContain("Community Fund");
     expect(html).not.toContain("Public Funds");
+  });
+
+  it("empty state (b): nothing eligible, gifts waiting for the bank: count, link, Held back open", () => {
+    const html = builder({
+      candidates: {
+        eligible: [],
+        heldBack: [
+          { row: cand(B), refusal: "not_in_bank" },
+          { row: cand(C), refusal: "not_in_bank" },
+        ],
+        inPendingBatch: [],
+      },
+    });
+    expect(html).toContain("2 gifts are waiting for their bank deposit to be matched");
+    expect(html).toContain('href="/admin/ledger/reconciliation"');
+    expect(html).toMatch(/<details[^>]*\sopen=""/);
+    expect(html).toContain(SWEEP_ROW_REFUSAL_COPY.not_in_bank(LABELS).replace(/'/g, "&#x27;"));
+    expect(html).not.toContain("No gifts are waiting to be swept");
+  });
+
+  it("empty state (c): eligible gifts and some waiting: one status line with the link", () => {
+    const html = builder({
+      candidates: {
+        eligible: [cand(A)],
+        heldBack: [{ row: cand(C), refusal: "not_in_bank" }],
+        inPendingBatch: [],
+      },
+    });
+    expect(html).toContain("1 more gift is waiting for its bank deposit to be matched");
+    expect(html).toContain('href="/admin/ledger/reconciliation"');
+    expect(html).not.toMatch(/<details[^>]*\sopen=""/);
+  });
+
+  it("Held back opens when a preselected gift could not be listed", () => {
+    const html = builder({
+      preselect: [C],
+      candidates: {
+        eligible: [cand(A)],
+        heldBack: [{ row: cand(C), refusal: "no_mirror" }],
+        inPendingBatch: [],
+      },
+    });
+    expect(html).toMatch(/<details[^>]*\sopen=""/);
   });
 
   it("offers closeout controls only to manage holders", () => {
@@ -170,14 +214,12 @@ function pv(over: Partial<SweepPreviewResponse> = {}): SweepPreviewResponse {
     totalCents: 5000,
     count: 1,
     tier: "record",
-    needsReason: false,
     willNotifyBoard: false,
     thresholdCents: 10000,
     fiscalYears: [2026],
     sentStatementMonths: [],
     warnings: [],
-    typedBankAmountCents: null,
-    differenceCents: null,
+    fundBalance: { beforeCents: 100000, afterCents: 95000 },
     canPost: true,
     ...over,
   };
@@ -199,13 +241,6 @@ function review(over: Partial<SweepReviewPanelProps> = {}) {
     destAccountId: "d",
     onSourceAccountChange: () => {},
     onDestAccountChange: () => {},
-    bankAmountText: "",
-    typedCents: null,
-    onBankAmountChange: () => {},
-    boardMinute: "",
-    onBoardMinuteChange: () => {},
-    priorYearReason: "",
-    onReasonChange: () => {},
     submitting: false,
     canPostNow: false,
     onBack: () => {},
@@ -223,8 +258,19 @@ describe("review step", () => {
     expect(html).toContain("$50.00");
     expect(html).toContain("Foundation donations");
     expect(html).toContain("The Foundation may need to send a receipt");
-    expect(html).toContain("posts right away");
+    expect(html).toContain("The entries post right away");
     expect(html).toContain("FY2026");
+    expect(html).toContain("Date and accounts");
+    expect(html).toContain("Make the bank transfer the same day");
+  });
+
+  it("has no bank amount, board-minute or prior-year reason field, and Post is a plain submit", () => {
+    const html = review({ canPostNow: true, preview: pv({ tier: "manage" }) });
+    expect(html).not.toContain("sweep-bank-amount");
+    expect(html).not.toContain("sweep-board-minute");
+    expect(html).not.toContain("sweep-prior-year-reason");
+    expect(html).not.toMatch(/Board-minute|Amount that reached the bank/);
+    expect(html).toMatch(/<button type="submit"(?![^>]*disabled="")[^>]*>Post sweep/);
   });
 
   it("the date input has max = today (B5)", () => {
@@ -235,19 +281,45 @@ describe("review step", () => {
     const html = review({
       preview: pv({
         rows: [prow({ flags: ["prior_fiscal_year", "no_donor"], foundationReceipt: "already_sent", receiptSentOn: "2026-03-04" })],
-        warnings: [{ code: "exceeds_fund_balance", fundBalanceCents: 1000 }],
+        warnings: [
+          { code: "no_donor", count: 1 },
+          { code: "gift_account_differs", differentCount: 1, noAccountCount: 0 },
+        ],
         sentStatementMonths: [{ month: "2026-03", addsCents: 5000 }],
         tier: "manage",
-        needsReason: true,
       }),
     });
     expect(html).toContain(SWEEP_ROW_FLAG_COPY.prior_fiscal_year(LABELS));
     expect(html).toContain(SWEEP_ROW_FLAG_COPY.no_donor(LABELS).replace("'", "&#x27;"));
-    expect(html).toContain("more than the Community Fund balance of $10.00");
+    expect(html).toContain("1 gift has no donor record.");
+    expect(html).toContain("deposited in a different bank account");
     expect(html).toContain("March 2026");
     expect(html).toContain("A receipt was already sent on Mar 4, 2026.");
     expect(html).toContain("Manage Ledger");
-    expect(html).toContain('id="sweep-prior-year-reason"');
+    expect(html).not.toContain("sweep-prior-year-reason");
+  });
+
+  it("a negative balance is one amber alert above the gift list, signed, and not repeated in Things to know", () => {
+    const html = review({
+      preview: pv({
+        totalCents: 91600,
+        fundBalance: { beforeCents: 90000, afterCents: -1600 },
+        warnings: [
+          { code: "exceeds_fund_balance", beforeCents: 90000, afterCents: -1600 },
+          { code: "no_donor", count: 1 },
+        ],
+      }),
+    });
+    const alerts = html.match(/role="alert"[^>]*border-lions-gold[^>]*>/g) ?? [];
+    expect(alerts).toHaveLength(1);
+    expect(html).toContain("-$16.00");
+    expect(html.split("-$16.00").length - 1).toBe(1);
+    expect(html).toContain("Community Fund will be -$16.00");
+    expect(html).toContain("Sweeping gifts that were already spent is allowed");
+    expect(html.indexOf("-$16.00")).toBeLessThan(html.indexOf('aria-label="Gifts in this sweep"'));
+    expect(html.indexOf("-$16.00")).toBeLessThan(html.indexOf('aria-label="Things to know"'));
+    // Without the warning there is no alert about the balance.
+    expect(review()).not.toContain("Sweeping gifts that were already spent");
   });
 
   it("an all-refused preview renders none of the tier, needs-reason or pending/posted text", () => {
@@ -257,16 +329,14 @@ describe("review step", () => {
         count: 0,
         totalCents: 0,
         tier: "manage",
-        needsReason: true,
         willNotifyBoard: true,
         canPost: false,
       }),
     });
     expect(html).toContain(SWEEP_ROW_REFUSAL_COPY.manage_required(LABELS));
-    expect(html).not.toContain("posts right away");
+    expect(html).not.toContain("post right away");
     expect(html).not.toContain("the board is emailed");
-    expect(html).not.toContain("Manage Ledger permission and a reason");
-    expect(html).not.toContain("sweep-prior-year-reason");
+    expect(html).not.toContain("includes a gift, or a sweep date");
     expect(html).toContain("Leave those gifts out");
   });
 
@@ -279,20 +349,19 @@ describe("review step", () => {
     expect(html).toMatch(/<button type="submit" disabled[^>]*>Post sweep/);
   });
 
-  it("the Posting state disables the button and explains the wait", () => {
-    const html = review({ submitting: true, canPostNow: true });
-    expect(html).toContain("Posting…");
-    expect(html).toContain("up to half a minute");
-    expect(html).toMatch(/<button type="submit" disabled/);
-  });
-
-  it("shows the live bank difference", () => {
-    const html = review({ bankAmountText: "51", typedCents: 5100 });
-    expect(html).toContain("That is $1.00 more than the selected gifts total.");
+  it("the Posting state disables the button; the wait note shows only when the board is emailed", () => {
+    const quiet = review({ submitting: true, canPostNow: true });
+    expect(quiet).toContain("Posting…");
+    expect(quiet).not.toContain("while the board is emailed");
+    expect(quiet).toMatch(/<button type="submit" disabled/);
+    const loud = review({ submitting: true, canPostNow: true, preview: pv({ willNotifyBoard: true }) });
+    expect(loud).toContain("This can take a few seconds while the board is emailed.");
   });
 
   it("uses the custom fund name and not the default", () => {
-    const html = review({ preview: pv({ warnings: [{ code: "unmatched_sources", count: 2 }] }) });
+    const html = review({
+      preview: pv({ warnings: [{ code: "exceeds_fund_balance", beforeCents: 100, afterCents: -100 }] }),
+    });
     expect(html).toContain("Community Fund");
     expect(html).not.toContain(DEFAULT_FUND_LABELS.activity);
   });
@@ -314,5 +383,24 @@ describe("sweep surfaces never use native dialogs", () => {
     expect(src).toContain("createSweepPostController");
     expect(src).toContain("<ConfirmDialog");
     expect(src).not.toContain("rounded-full");
+  });
+
+  it("the builder sends the displayed total, handles a stale total in place, and builds the transfer card and View the batch", () => {
+    const src = readFileSync(join(__dirname, "sweep-batch-builder.tsx"), "utf8");
+    expect(src).toContain("expectedTotalCents: preview.totalCents");
+    expect(src).toMatch(/case "stale_total":[\s\S]*?loadPreview\(/);
+    expect(src).toContain("describeBankTransfer");
+    expect(src).toContain("<SweepTransferInstructions");
+    expect(src).toContain("View the batch");
+    expect(src).toContain("Open bank reconciliation");
+    expect(src).toContain("Sweep entries recorded");
+    expect(src).toContain("SWEEP_ENTRIES_FIRST_NOTE");
+  });
+
+  it("the confirm dialog copy is built from describeSweepConfirm and shows the amber sentence only when present", () => {
+    const src = readFileSync(join(__dirname, "sweep-batch-builder.tsx"), "utf8");
+    expect(src).toContain("describeSweepConfirm(");
+    expect(src).toMatch(/copy\.negative && \(/);
+    expect(src).toContain("border-lions-gold bg-amber-50");
   });
 });
