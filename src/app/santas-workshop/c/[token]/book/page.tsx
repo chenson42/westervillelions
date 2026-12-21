@@ -31,7 +31,9 @@ export const metadata: Metadata = {
  * a 240 mm page inside 10 mm @page margins (260 mm) both spilled onto a second sheet on an iPhone
  * and HP printer (2026-12-19). So @page margin is 0 and each page needs 233 mm in all (8 mm top
  * padding + a fixed 225 mm sheet, overflow hidden), which still fits with printer margins of up
- * to about 23 mm top and bottom. Desktop Chrome prints it with spare paper at the bottom.
+ * to about 23 mm top and bottom. That is the Safari size (iPhone, iPad and Mac, detected with
+ * @supports font: -apple-system-body); other browsers honour @page margin: 0 and get a 269 mm page
+ * that fills the sheet, since 233 mm left 46 mm of blank paper at the bottom in desktop Chrome.
  */
 const BOOK_CSS = `
 body > header, body > footer { display: none !important; }
@@ -76,6 +78,15 @@ body > header, body > footer { display: none !important; }
   .sw-book-many .sw-book-feature { grid-column: 1 / -1; }
   .sw-book-many .sw-book-img { max-height: 60mm; }
   .sw-book-many .sw-book-feature .sw-book-img { max-height: 68mm; }
+  /* Every browser but Safari (iPhone, iPad and Mac) honours @page margin: 0, so the page can fill the sheet: 10 mm top + 259 mm. */
+  @supports not (font: -apple-system-body) {
+    .sw-book-page { padding-top: 10mm; }
+    .sw-book-sheet { height: 259mm; }
+    .sw-book-n1 .sw-book-img { max-height: 175mm; }
+    .sw-book-n2 .sw-book-img { max-height: 80mm; }
+    .sw-book-many .sw-book-img { max-height: 72mm; }
+    .sw-book-many .sw-book-feature .sw-book-img { max-height: 82mm; }
+  }
 }
 `;
 

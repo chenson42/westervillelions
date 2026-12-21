@@ -143,6 +143,15 @@ describe("book festive print look (2026-12-19)", () => {
     expect(css).toMatch(/\.sw-book-sheet \{ border-width: [\d.]+mm;[^}]*overflow: hidden/);
   });
 
+  it("only browsers other than Safari get the full-sheet page, and it still fits a Letter sheet", () => {
+    const block = /@supports not \(font: -apple-system-body\) \{([\s\S]*?)\n  \}/.exec(css)?.[1] ?? "";
+    const top = Number(/\.sw-book-page \{ padding-top: ([\d.]+)mm/.exec(block)?.[1]);
+    const sheet = Number(/\.sw-book-sheet \{ height: ([\d.]+)mm/.exec(block)?.[1]);
+    expect(top).toBeGreaterThan(0);
+    expect(sheet).toBeGreaterThan(0);
+    expect(top + sheet).toBeLessThanOrEqual(272);
+  });
+
   it("one picture fills the page, two stack, three or more go two across with an odd first spanning", async () => {
     view.current = {
       ...base,
