@@ -6,13 +6,86 @@
  */
 
 import { db } from "@/lib/db";
-import { userRoles, roles, roleFeatures, features } from "@/lib/db/schema";
+import { users, userRoles, roles, roleFeatures, features } from "@/lib/db/schema";
+import { createHash } from "crypto";
 import { eq } from "drizzle-orm";
 import { ROLES, type FeatureName } from "@/lib/permissions";
 
-// Permission cache (60-second TTL)
-const permissionCache = new Map<string, { features: string[]; timestamp: number }>();
+/** What the server currently knows about an account, read from the database. */
+export interface AccountState {
+  /** False for a suspended account and for one that no longer exists. */
+  isActive: boolean;
+  memberId: string | null;
+  /** Role names, primary role first. */
+  roles: string[];
+  features: string[];
+  /** Changes whenever the password does; null when none is set. Never the hash itself. */
+  passwordStamp: string | null;
+}
+
+// Account cache (60-second TTL, one per server process)
+const accountCache = new Map<string, { state: AccountState; timestamp: number }>();
 const CACHE_TTL = 60 * 1000; // 60 seconds
+
+const NO_ACCESS: AccountState = {
+  isActive: false,
+  memberId: null,
+  roles: [],
+  features: [],
+  passwordStamp: null,
+};
+
+async function loadAccountState(userId: string): Promise<AccountState> {
+  const user = await db.query.users.findFirst({
+    where: eq(users.id, userId),
+    columns: { isActive: true, memberId: true, password: true },
+  });
+  // A suspended account holds no permission, whatever its roles say.
+  if (!user?.isActive) return NO_ACCESS;
+
+  const roleRows = await db
+    .select({ roleName: roles.name })
+    .from(userRoles)
+    .innerJoin(roles, eq(userRoles.roleId, roles.id))
+    .where(eq(userRoles.userId, userId))
+    .orderBy(roles.sortOrder);
+  const roleNames = roleRows.map((r) => r.roleName);
+
+  // Admin gets ALL features (safeguard against lockout)
+  const featureRows = roleNames.includes(ROLES.ADMIN)
+    ? await db.select({ name: features.name }).from(features)
+    : await db
+        .selectDistinct({ name: features.name })
+        .from(roleFeatures)
+        .innerJoin(features, eq(roleFeatures.featureId, features.id))
+        .innerJoin(roles, eq(roleFeatures.roleId, roles.id))
+        .innerJoin(userRoles, eq(userRoles.roleId, roles.id))
+        .where(eq(userRoles.userId, userId));
+
+  return {
+    isActive: true,
+    memberId: user.memberId,
+    roles: roleNames,
+    features: featureRows.map((f) => f.name),
+    passwordStamp: user.password
+      ? createHash("sha256").update(user.password).digest("hex").slice(0, 16)
+      : null,
+  };
+}
+
+/**
+ * Current roles, features, member link and active flag for an account, cached
+ * for 60 seconds. The session (src/lib/auth) and every permission check read
+ * this one source, so a suspension or role change reaches both within a minute.
+ */
+export async function getAccountState(userId: string): Promise<AccountState> {
+  const cached = accountCache.get(userId);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL) return cached.state;
+
+  const state = await loadAccountState(userId);
+  accountCache.set(userId, { state, timestamp: Date.now() });
+  return state;
+}
 
 /**
  * Get all features for a user (with caching)
@@ -20,47 +93,7 @@ const CACHE_TTL = 60 * 1000; // 60 seconds
  * @returns Array of feature names
  */
 export async function getUserFeatures(userId: string): Promise<string[]> {
-  // Check cache
-  const cached = permissionCache.get(userId);
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    return cached.features;
-  }
-
-  // Get user's roles
-  const userRoleRecords = await db
-    .select({
-      roleName: roles.name,
-    })
-    .from(userRoles)
-    .innerJoin(roles, eq(userRoles.roleId, roles.id))
-    .where(eq(userRoles.userId, userId));
-
-  const roleNames = userRoleRecords.map((r) => r.roleName);
-
-  // Admin gets ALL features (safeguard against lockout)
-  if (roleNames.includes(ROLES.ADMIN)) {
-    const allFeatures = await db.select({ name: features.name }).from(features);
-    const featureNames = allFeatures.map((f) => f.name);
-
-    // Cache and return
-    permissionCache.set(userId, { features: featureNames, timestamp: Date.now() });
-    return featureNames;
-  }
-
-  // Get features for user's roles
-  const featureRecords = await db
-    .selectDistinct({ name: features.name })
-    .from(roleFeatures)
-    .innerJoin(features, eq(roleFeatures.featureId, features.id))
-    .innerJoin(roles, eq(roleFeatures.roleId, roles.id))
-    .innerJoin(userRoles, eq(userRoles.roleId, roles.id))
-    .where(eq(userRoles.userId, userId));
-
-  const featureNames = featureRecords.map((f) => f.name);
-
-  // Cache and return
-  permissionCache.set(userId, { features: featureNames, timestamp: Date.now() });
-  return featureNames;
+  return (await getAccountState(userId)).features;
 }
 
 /**
@@ -122,18 +155,19 @@ export async function requireFeature(
 }
 
 /**
- * Clear permission cache for a user (call after role/permission changes)
+ * Clear the cached account state for a user (call after a role, member-link,
+ * active-flag or password change)
  * @param userId User ID
  */
 export function clearUserPermissionCache(userId: string): void {
-  permissionCache.delete(userId);
+  accountCache.delete(userId);
 }
 
 /**
  * Clear all permission caches (call after system-wide permission changes)
  */
 export function clearAllPermissionCaches(): void {
-  permissionCache.clear();
+  accountCache.clear();
 }
 
 /**

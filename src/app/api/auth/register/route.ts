@@ -1,17 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { users, members, userRoles, roles } from "@/lib/db/schema";
+import { users, members } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
-import { hashPassword } from "@/lib/auth/password-reset";
+import { provisionUserForMember } from "@/lib/members";
 import { getRemoteIp, verifyTurnstile } from "@/lib/turnstile";
 
+/**
+ * POST /api/auth/register
+ * Create a portal account for an active member who does not have one.
+ * Body: { email, captchaToken }
+ */
 export async function POST(request: NextRequest) {
   try {
-    const { email, password, captchaToken } = await request.json();
+    const { email: rawEmail, captchaToken } = await request.json();
+    const email = typeof rawEmail === "string" ? rawEmail.trim() : "";
 
-    if (!email || !password) {
+    if (!email) {
       return NextResponse.json(
-        { error: "Email and password are required" },
+        { error: "Email is required" },
         { status: 400 }
       );
     }
@@ -23,13 +29,6 @@ export async function POST(request: NextRequest) {
     const captcha = await verifyTurnstile(captchaToken, { remoteip: getRemoteIp(request) });
     if (!captcha.success) {
       return NextResponse.json({ error: "CAPTCHA verification failed. Please try again." }, { status: 400 });
-    }
-
-    if (password.length < 8) {
-      return NextResponse.json(
-        { error: "Password must be at least 8 characters" },
-        { status: 400 }
-      );
     }
 
     // Must match an existing active member record
@@ -56,40 +55,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const hashedPassword = await hashPassword(password);
-
-    // Create user, pulling name from the member record
-    const [newUser] = await db
-      .insert(users)
-      .values({
-        email,
-        name: `${matchingMember.firstName} ${matchingMember.lastName}`,
-        password: hashedPassword,
-        emailVerified: null,
-      })
-      .returning();
-
-    // Link user to member record
-    await db
-      .update(users)
-      .set({ memberId: matchingMember.id })
-      .where(eq(users.id, newUser.id));
-
-    // Assign member role
-    const memberRole = await db.query.roles.findFirst({
-      where: eq(roles.name, "member"),
+    // No password is taken here: knowing a member's address proves nothing.
+    // The account is created without one and the link to set it goes to the
+    // address on file, so only the person who reads that mailbox can use it.
+    await provisionUserForMember({
+      email,
+      firstName: matchingMember.firstName,
+      lastName: matchingMember.lastName,
+      memberId: matchingMember.id,
     });
-
-    if (memberRole) {
-      await db.insert(userRoles).values({
-        userId: newUser.id,
-        roleId: memberRole.id,
-      });
-    }
 
     return NextResponse.json({
       success: true,
-      message: "Account created and linked to your member profile",
+      message: "Check your email for a link to set your password",
     });
   } catch (error) {
     console.error("Error in register:", error);

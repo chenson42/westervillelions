@@ -5,6 +5,7 @@ import { campaigns } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
+import { isZeffyLink } from "@/lib/link-input";
 
 /**
  * PATCH /api/admin/campaigns/[id]
@@ -35,6 +36,13 @@ export async function PATCH(
 
     if (!existing) {
       return NextResponse.json({ error: "Campaign not found" }, { status: 404 });
+    }
+
+    if (!isZeffyLink(data.zeffyLink)) {
+      return NextResponse.json(
+        { error: "The Zeffy link must be an https:// address on zeffy.com" },
+        { status: 400 }
+      );
     }
 
     const [updated] = await db

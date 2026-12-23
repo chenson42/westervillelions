@@ -13,12 +13,6 @@
  * Both callers must agree on what "the Treasurer" means, so the lookup
  * itself lives in exactly one place. Do not duplicate this query.
  *
- * Phase 2 of the Dues Reminder Emails feature explicitly declined to reuse
- * /api/public/leadership/route.ts's own ad hoc position lookup — that route
- * optimizes for "list and sort everyone," not "find exactly one Treasurer
- * or fail loudly." Two consumers with different semantics didn't justify
- * extraction from it; this is a fresh, narrow implementation instead.
- *
  * docs/work-log/2026-08-12-dues-reminder-emails.md, Phase 3 §3.
  *
  * --- Stale Board Positions fix (2026-09-18) ---
@@ -30,7 +24,7 @@
  * used for the Treasurer lookup — is the system of record. This fix adds
  * `getBoardGroupId()` and `getBoardMemberships()` as the ONE join between
  * `group_memberships` and `members` scoped to the Board group — the public
- * leadership route and the member-directory bulk lookup both consume it
+ * photo route and the member-directory bulk lookup both consume it
  * instead of each running their own copy (see docs/decisions.md
  * DECISION-097, DECISION-098). Do not duplicate this query a third time.
  *
@@ -82,7 +76,7 @@ export type BoardMembership = {
  * joined with `members` for name/email, unfiltered on position (null/blank
  * positions included — callers decide what to do with them). Single query.
  * This is now the ONE join between group_memberships and members scoped to
- * the Board group — /api/public/leadership and the member-directory
+ * the Board group — the public photo route and the member-directory
  * position lookup both consume this instead of each running their own
  * copy. Do not duplicate this query.
  */
@@ -124,8 +118,7 @@ export async function getBoardPositionsByMemberId(): Promise<Map<string, string>
 
 /**
  * Resolves the single Board of Directors member whose position is
- * "Treasurer" (case-insensitive, trimmed — matches the leniency
- * /api/public/leadership/route.ts already applies to `position` values).
+ * "Treasurer" (case-insensitive, trimmed).
  * Never guesses: zero or multiple matches both return ok: false.
  */
 export async function resolveTreasurer(): Promise<TreasurerResolution> {

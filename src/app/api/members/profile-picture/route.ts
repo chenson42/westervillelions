@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { members } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import { parseImageDataUri } from "@/lib/image-data-uri";
 
 const MAX_DATA_URI_LENGTH = 409_600;
 
@@ -34,16 +35,16 @@ export async function POST(request: NextRequest) {
     const data = await request.json();
     const { dataUri } = data;
 
-    if (typeof dataUri !== "string" || !dataUri.startsWith("data:image/")) {
+    if (typeof dataUri === "string" && dataUri.length > MAX_DATA_URI_LENGTH) {
       return NextResponse.json(
-        { error: "Invalid image. Must be a data URI starting with data:image/" },
+        { error: "Image too large. Maximum size is approximately 300KB." },
         { status: 400 }
       );
     }
 
-    if (dataUri.length > MAX_DATA_URI_LENGTH) {
+    if (typeof dataUri !== "string" || !parseImageDataUri(dataUri)) {
       return NextResponse.json(
-        { error: "Image too large. Maximum size is approximately 300KB." },
+        { error: "Invalid image. Use a JPEG, PNG, WebP or GIF picture." },
         { status: 400 }
       );
     }

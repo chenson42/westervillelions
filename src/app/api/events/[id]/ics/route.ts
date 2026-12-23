@@ -3,8 +3,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { events, eventOccurrenceOverrides } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
-import { FEATURES } from "@/lib/permissions";
-import { hasFeature } from "@/lib/permissions-server";
+import { canViewMemberData } from "@/lib/member-access";
 import {
   parseWallClock,
   dateKey,
@@ -26,7 +25,7 @@ type Params = { params: Promise<{ id: string }> };
  *
  * Auth gate:
  * - isPublic === true  → anonymous-accessible
- * - isPublic === false → requires session + FEATURES.MEMBERS_VIEW
+ * - isPublic === false → requires session + canViewMemberData()
  *
  * See: docs/work-log/2026-05-20-add-to-calendar.md (Phase 3 API contract)
  */
@@ -58,7 +57,7 @@ export async function GET(request: NextRequest, { params }: Params) {
         { status: 401, headers: noStoreHeaders }
       );
     }
-    if (!session.user.id || !(await hasFeature(session.user.id, FEATURES.MEMBERS_VIEW))) {
+    if (!(await canViewMemberData(session.user))) {
       return NextResponse.json(
         { error: "Forbidden" },
         { status: 403, headers: noStoreHeaders }

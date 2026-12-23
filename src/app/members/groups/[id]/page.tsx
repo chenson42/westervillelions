@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { canViewMemberData } from "@/lib/member-access";
 import Link from "next/link";
 import { redirect, notFound } from "next/navigation";
 import { db } from "@/lib/db";
@@ -14,6 +15,10 @@ export default async function GroupDetailPage({ params }: Props) {
 
   if (!session?.user) {
     redirect("/signin");
+  }
+
+  if (!(await canViewMemberData(session.user))) {
+    redirect("/access-pending");
   }
 
   const { id } = await params;

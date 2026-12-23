@@ -1,5 +1,6 @@
 import { unstable_noStore as noStore } from "next/cache";
 import { auth } from "@/lib/auth";
+import { canViewMemberData } from "@/lib/member-access";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { eventRsvps, eventOccurrenceOverrides } from "@/lib/db/schema";
@@ -14,6 +15,10 @@ export default async function MemberPastEventsPage() {
 
   if (!session?.user) {
     redirect("/signin");
+  }
+
+  if (!(await canViewMemberData(session.user))) {
+    redirect("/access-pending");
   }
 
   const [allEvents, userRsvps, allOverrides] = await Promise.all([

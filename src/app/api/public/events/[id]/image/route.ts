@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getEventImage } from "@/lib/event-images-queries";
+import { detectRasterImageType } from "@/lib/image-data-uri";
 
 /**
  * GET /api/public/events/[id]/image
@@ -26,13 +27,15 @@ export async function GET(
     const { id } = await params;
 
     const image = await getEventImage(id);
-    if (!image) {
+    // The type comes from the bytes, never from the stored label.
+    const contentType = image ? detectRasterImageType(image.data) : null;
+    if (!image || !contentType) {
       return new NextResponse(null, { status: 404, headers: notFoundHeaders });
     }
 
     return new Response(new Uint8Array(image.data), {
       headers: {
-        "Content-Type": image.contentType,
+        "Content-Type": contentType,
         "Cache-Control": "public, max-age=31536000, immutable",
         "Content-Length": String(image.data.length),
       },

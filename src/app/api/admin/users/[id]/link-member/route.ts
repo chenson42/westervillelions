@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { users, members } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
-import { hasFeature } from "@/lib/permissions-server";
+import { hasFeature, clearUserPermissionCache } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
 
 /**
@@ -63,6 +63,8 @@ export async function POST(
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
 
+    clearUserPermissionCache(id);
+
     return NextResponse.json(updated);
   } catch (error) {
     console.error("Error linking member:", error);
@@ -107,6 +109,8 @@ export async function DELETE(
     if (!updated) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
+
+    clearUserPermissionCache(id);
 
     return NextResponse.json({ success: true });
   } catch (error) {

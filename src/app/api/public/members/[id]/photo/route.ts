@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { members } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import { getBoardMemberships } from "@/lib/board-positions";
+import { parseImageDataUri } from "@/lib/image-data-uri";
 
 /**
  * GET /api/public/members/[id]/photo
  * Serve a member's profile picture as a proper image response.
- * No authentication required — used by the About page leadership grid.
+ * No authentication required — used by the About page leadership grid, so it
+ * answers only for current Board of Directors members. Everyone else's picture
+ * is member data and is a 404 here.
  */
 export async function GET(
   _request: NextRequest,
@@ -15,7 +19,8 @@ export async function GET(
   try {
     const { id } = await params;
 
-    const member = await db.query.members.findFirst({
+    const onBoard = (await getBoardMemberships()).some((m) => m.memberId === id);
+    const member = !onBoard ? undefined : await db.query.members.findFirst({
       where: eq(members.id, id),
       columns: { profilePicture: true },
     });
@@ -28,30 +33,16 @@ export async function GET(
       return new NextResponse(null, { status: 404, headers: notFoundHeaders });
     }
 
-    // Parse the data URI: data:<mime>;base64,<data>
-    const dataUri = member.profilePicture;
-    const commaIndex = dataUri.indexOf(",");
-    if (commaIndex === -1) {
+    const image = parseImageDataUri(member.profilePicture);
+    if (!image) {
       return new NextResponse(null, { status: 404, headers: notFoundHeaders });
     }
 
-    const meta = dataUri.slice(0, commaIndex); // e.g. "data:image/jpeg;base64"
-    const base64Data = dataUri.slice(commaIndex + 1);
-
-    // Extract mime type from "data:<mime>;base64"
-    const mimeMatch = meta.match(/^data:([^;]+);base64$/);
-    if (!mimeMatch) {
-      return new NextResponse(null, { status: 404, headers: notFoundHeaders });
-    }
-
-    const mimeType = mimeMatch[1];
-    const buffer = Buffer.from(base64Data, "base64");
-
-    return new Response(buffer, {
+    return new Response(new Uint8Array(image.buffer), {
       headers: {
-        "Content-Type": mimeType,
+        "Content-Type": image.contentType,
         "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
-        "Content-Length": String(buffer.length),
+        "Content-Length": String(image.buffer.length),
       },
     });
   } catch (error) {

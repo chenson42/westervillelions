@@ -11,6 +11,15 @@ const { sendEmailMock, createTokenMock } = vi.hoisted(() => ({
   createTokenMock: vi.fn(),
 }));
 
+// after() needs a request scope; collect the tasks and run them on demand.
+const { tasks } = vi.hoisted(() => ({ tasks: [] as (() => Promise<unknown>)[] }));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (task: () => Promise<unknown>) => tasks.push(task),
+}));
+const runAfter = async () => {
+  for (const task of tasks.splice(0)) await task();
+};
 vi.mock("@/lib/email", () => ({ sendEmail: sendEmailMock }));
 vi.mock("@/lib/auth/password-reset", () => ({ createPasswordResetToken: createTokenMock }));
 
@@ -31,6 +40,9 @@ describe("POST /api/auth/forgot-password", () => {
     const res = await POST(makeRequest({ email: "member@example.com" }));
 
     expect(res.status).toBe(200);
+    // Nothing account-dependent happens before the response (no timing tell).
+    expect(createTokenMock).not.toHaveBeenCalled();
+    await runAfter();
     expect(sendEmailMock).toHaveBeenCalledTimes(1);
     const arg = (sendEmailMock.mock.calls[0] as unknown as [{ to: string; html: string }])[0];
     expect(arg.to).toBe("member@example.com");
@@ -43,6 +55,14 @@ describe("POST /api/auth/forgot-password", () => {
     const res = await POST(makeRequest({ email: "nobody@example.com" }));
 
     expect(res.status).toBe(200);
+    // Nothing account-dependent happens before the response (no timing tell).
+    expect(createTokenMock).not.toHaveBeenCalled();
+    await runAfter();
     expect(sendEmailMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses an email that is not a string", async () => {
+    expect((await POST(makeRequest({ email: { $ne: null } }))).status).toBe(400);
+    expect(tasks).toHaveLength(0);
   });
 });

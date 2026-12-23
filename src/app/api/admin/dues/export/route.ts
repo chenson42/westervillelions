@@ -4,19 +4,7 @@ import { hasAnyFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
 import { currentFiscalYear, fiscalYearLabel } from "@/lib/dues";
 import { listMemberDuesStatus, getDuesSettings } from "@/lib/dues-queries";
-
-/**
- * Escape a CSV cell value.
- * - Wrap in double-quotes if the value contains a comma, double-quote, or newline.
- * - Escape internal double-quotes by doubling them.
- */
-function csvCell(value: string | number | null | undefined): string {
-  const str = value == null ? "" : String(value);
-  if (str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r")) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
+import { csvCellSafe } from "@/lib/csv-safe";
 
 function centsToDisplay(cents: number): string {
   return (cents / 100).toFixed(2);
@@ -76,20 +64,20 @@ export async function GET(request: NextRequest) {
       "Fiscal Year",
     ];
 
-    const rows: string[] = [HEADERS.map(csvCell).join(",")];
+    const rows: string[] = [HEADERS.map(csvCellSafe).join(",")];
 
     for (const m of membersData) {
       rows.push(
         [
-          csvCell(m.memberNumber),
-          csvCell(m.lastName),
-          csvCell(m.firstName),
-          csvCell(m.email),
-          csvCell(m.duesCategory),
-          csvCell(centsToDisplay(m.totalPaidCents)),
-          csvCell(centsToDisplay(m.expectedAmountCents)),
-          csvCell(m.status),
-          csvCell(fiscalYear),
+          csvCellSafe(m.memberNumber),
+          csvCellSafe(m.lastName),
+          csvCellSafe(m.firstName),
+          csvCellSafe(m.email),
+          csvCellSafe(m.duesCategory),
+          csvCellSafe(centsToDisplay(m.totalPaidCents)),
+          csvCellSafe(centsToDisplay(m.expectedAmountCents)),
+          csvCellSafe(m.status),
+          csvCellSafe(fiscalYear),
         ].join(","),
       );
     }

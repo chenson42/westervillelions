@@ -4,6 +4,14 @@ import { db } from "@/lib/db";
 import { eventRsvps, events } from "@/lib/db/schema";
 import { and, eq } from "drizzle-orm";
 
+/** Same limit as the RSVP forms. */
+const MAX_GUESTS = 20;
+const MAX_TEXT_LENGTH = 255;
+
+function isShortText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= MAX_TEXT_LENGTH;
+}
+
 /**
  * POST /api/events/[id]/rsvp
  * Create or update an RSVP for an event.
@@ -21,6 +29,13 @@ export async function POST(
 
     if (!["attending", "maybe", "declined"].includes(status)) {
       return NextResponse.json({ error: "Invalid status" }, { status: 400 });
+    }
+
+    if (!Number.isInteger(guestCount) || guestCount < 0 || guestCount > MAX_GUESTS) {
+      return NextResponse.json(
+        { error: `Guests must be a whole number from 0 to ${MAX_GUESTS}` },
+        { status: 400 }
+      );
     }
 
     // Verify event exists
@@ -74,11 +89,12 @@ export async function POST(
         return NextResponse.json(created, { status: 201 });
       }
     } else {
-      // Anonymous user: require name + email
-      if (!email) {
+      // Anonymous user: require name + email. The reply never repeats the stored
+      // row: anyone can type anyone's address here.
+      if (!isShortText(email)) {
         return NextResponse.json({ error: "Email is required for anonymous RSVPs" }, { status: 400 });
       }
-      if (!name) {
+      if (!isShortText(name)) {
         return NextResponse.json({ error: "Name is required for anonymous RSVPs" }, { status: 400 });
       }
 
@@ -91,18 +107,16 @@ export async function POST(
       });
 
       if (existing) {
-        const [updated] = await db
+        await db
           .update(eventRsvps)
           .set({ status, guestCount, rsvpName: name, extraAnswer: cleanedExtraAnswer, updatedAt: new Date() })
-          .where(eq(eventRsvps.id, existing.id))
-          .returning();
-        return NextResponse.json(updated);
+          .where(eq(eventRsvps.id, existing.id));
+        return NextResponse.json({ status });
       } else {
-        const [created] = await db
+        await db
           .insert(eventRsvps)
-          .values({ eventId, rsvpName: name, rsvpEmail: email, status, guestCount, extraAnswer: cleanedExtraAnswer })
-          .returning();
-        return NextResponse.json(created, { status: 201 });
+          .values({ eventId, rsvpName: name, rsvpEmail: email, status, guestCount, extraAnswer: cleanedExtraAnswer });
+        return NextResponse.json({ status }, { status: 201 });
       }
     }
   } catch (error) {
@@ -113,8 +127,7 @@ export async function POST(
 
 /**
  * DELETE /api/events/[id]/rsvp
- * Remove an RSVP.
- * Authenticated users delete by userId; anonymous users delete by email in body.
+ * Remove the signed-in user's own RSVP. Sign-in required.
  */
 export async function DELETE(
   request: NextRequest,
@@ -124,30 +137,20 @@ export async function DELETE(
     const session = await auth();
     const { id: eventId } = await params;
 
-    if (session?.user?.id) {
-      await db
-        .delete(eventRsvps)
-        .where(
-          and(
-            eq(eventRsvps.eventId, eventId),
-            eq(eventRsvps.userId, session.user.id)
-          )
-        );
-    } else {
-      const body = await request.json().catch(() => ({}));
-      const { email } = body;
-      if (!email) {
-        return NextResponse.json({ error: "Email is required" }, { status: 400 });
-      }
-      await db
-        .delete(eventRsvps)
-        .where(
-          and(
-            eq(eventRsvps.eventId, eventId),
-            eq(eventRsvps.rsvpEmail, email)
-          )
-        );
+    // An email address in the body proves nothing, so a guest cannot remove an
+    // RSVP; they submit the form again as "declined".
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    await db
+      .delete(eventRsvps)
+      .where(
+        and(
+          eq(eventRsvps.eventId, eventId),
+          eq(eventRsvps.userId, session.user.id)
+        )
+      );
 
     return NextResponse.json({ success: true });
   } catch (error) {

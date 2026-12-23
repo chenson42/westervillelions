@@ -1,3 +1,4 @@
+import { serializeJsonLd } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
@@ -47,6 +48,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     title: event.title,
     description,
     alternates: { canonical: `https://westervillelions.org/events/${id}` },
+    // A private event is not listed anywhere public; keep it out of search too.
+    ...(event.isPublic ? {} : { robots: { index: false, follow: false } }),
     openGraph: {
       title: `${event.title} | Westerville Lions Club`,
       description,
@@ -277,7 +280,7 @@ export default async function EventDetailPage({ params }: Props) {
 
   return (
     <div className="min-h-screen bg-white">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(eventJsonLd) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(eventJsonLd) }} />
       {/* Hero */}
       <div className="bg-gradient-to-br from-lions-blue to-lions-blue-dark text-white py-20">
         <div className="container mx-auto px-4 max-w-4xl">

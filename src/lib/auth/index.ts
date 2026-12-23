@@ -3,12 +3,14 @@ import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
 import { DrizzleAdapter } from "@auth/drizzle-adapter";
 import { db } from "@/lib/db";
-import { users, accounts, members, userRoles, roles, roleFeatures, features } from "@/lib/db/schema";
+import { users, accounts, members, userRoles, roles } from "@/lib/db/schema";
 import { and, eq, ilike } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { sendEmail } from "@/lib/email";
 import { escapeHtml, getFromEmail } from "@/lib/email-compose";
-import { recordFailedLogin } from "@/lib/auth/failed-login";
+import { isPasswordSignInThrottled, recordFailedLogin } from "@/lib/auth/failed-login";
+import { refreshSessionToken } from "@/lib/auth/session-token";
+import { clearUserPermissionCache } from "@/lib/permissions-server";
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
   secret: process.env.NEXTAUTH_SECRET ?? process.env.AUTH_SECRET,
@@ -75,13 +77,25 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           return null;
         }
 
+        // Refused before the password is checked, so guessing gains nothing.
+        if (await isPasswordSignInThrottled(user.id)) {
+          recordFailedLogin({
+            attemptedEmail: credentials.email as string,
+            provider: "credentials",
+            reason: "throttled",
+            userId: user.id,
+          });
+          return null;
+        }
+
         const isValidPassword = await bcrypt.compare(
           credentials.password as string,
           user.password
         );
 
         if (!isValidPassword) {
-          recordFailedLogin({
+          // Awaited: the throttle above counts these rows.
+          await recordFailedLogin({
             attemptedEmail: credentials.email as string,
             provider: "credentials",
             reason: "bad_password",
@@ -104,7 +118,18 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   },
   callbacks: {
     // Block OAuth sign-in for deactivated accounts
-    async signIn({ user }) {
+    async signIn({ user, account, profile }) {
+      // Google sign-ins are linked to an existing account by email address
+      // (allowDangerousEmailAccountLinking), which is only safe when Google
+      // says the person controls that address.
+      if (account?.provider === "google" && profile?.email_verified !== true) {
+        recordFailedLogin({
+          attemptedEmail: user.email,
+          provider: "google",
+          reason: "oauth_unverified_email",
+        });
+        return false;
+      }
       if (!user.id) return true; // new user — allow adapter to create them
       const dbUser = await db.query.users.findFirst({
         where: eq(users.id, user.id),
@@ -136,7 +161,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       return session;
     },
 
-    async jwt({ token, user, trigger }) {
+    async jwt({ token, user }) {
       // On initial sign-in, load user data
       if (user) {
         token.sub = user.id;
@@ -180,7 +205,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                       .limit(1);
                     if (conflict.length === 0) {
                       await db.update(users).set({ memberId: matchedMember.id }).where(eq(users.id, userId));
-                      token.memberId = matchedMember.id;
+                      clearUserPermissionCache(userId);
                       linkedMemberId = matchedMember.id;
                     }
                   }
@@ -211,69 +236,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         }
       }
 
-      // Load roles, features, and active status (on sign-in or when explicitly updated)
-      if (token.sub && (!token.roles || trigger === "update")) {
-        const userId = token.sub;
-
-        // Check if user is still active
-        const dbUser = await db.query.users.findFirst({
-          where: eq(users.id, userId),
-          columns: { isActive: true },
-        });
-        token.isActive = dbUser?.isActive ?? true;
-
-        // Get user's roles
-        const userRoleRecords = await db
-          .select({
-            roleName: roles.name,
-            sortOrder: roles.sortOrder,
-          })
-          .from(userRoles)
-          .innerJoin(roles, eq(userRoles.roleId, roles.id))
-          .where(eq(userRoles.userId, userId))
-          .orderBy(roles.sortOrder);
-
-        const roleNames = userRoleRecords.map((r) => r.roleName);
-        token.roles = roleNames;
-
-        if (roleNames.length > 0) {
-          token.role = roleNames[0];
-        }
-
-        // Get all features for user's roles
-        if (roleNames.includes("admin")) {
-          const allFeatures = await db.select({ name: features.name }).from(features);
-          token.features = allFeatures.map((f) => f.name);
-        } else {
-          const roleIds = await db
-            .select({ id: roles.id })
-            .from(roles)
-            .where(eq(roles.name, roleNames[0] || ""));
-
-          if (roleIds.length > 0) {
-            const featureRecords = await db
-              .selectDistinct({ name: features.name })
-              .from(roleFeatures)
-              .innerJoin(features, eq(roleFeatures.featureId, features.id))
-              .innerJoin(roles, eq(roleFeatures.roleId, roles.id))
-              .innerJoin(userRoles, eq(userRoles.roleId, roles.id))
-              .where(eq(userRoles.userId, userId));
-
-            token.features = featureRecords.map((f) => f.name);
-          } else {
-            token.features = [];
-          }
-        }
-
-        // Check if user is linked to a member record
-        const dbUserForMember = await db.query.users.findFirst({
-          where: eq(users.id, userId),
-          columns: { memberId: true },
-        });
-        token.memberId = dbUserForMember?.memberId ?? undefined;
-      }
-
-      return token;
+      return refreshSessionToken(token, { signingIn: Boolean(user) });
     },
   },
   events: {

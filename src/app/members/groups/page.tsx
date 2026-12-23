@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { auth } from "@/lib/auth";
+import { canViewMemberData } from "@/lib/member-access";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { groups, groupMemberships, members } from "@/lib/db/schema";
@@ -20,6 +21,10 @@ export default async function GroupsPage() {
 
   if (!session?.user) {
     redirect("/signin");
+  }
+
+  if (!(await canViewMemberData(session.user))) {
+    redirect("/access-pending");
   }
 
   const [allGroups, membershipRows] = await Promise.all([

@@ -18,36 +18,6 @@ import { sql } from "drizzle-orm";
 const VALID_MEMBERSHIP_STATUSES: MembershipStatus[] = ["prospective", "active", "ended"];
 
 /**
- * GET /api/admin/members
- * List all members
- */
-export async function GET() {
-  try {
-    const session = await auth();
-
-    if (!session?.user?.id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    // Check permission
-    const canView = await hasFeature(session.user.id, FEATURES.MEMBERS_VIEW);
-    if (!canView) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-
-    const memberList = await db.select().from(members).orderBy(members.lastName);
-
-    return NextResponse.json(memberList);
-  } catch (error) {
-    console.error("Error fetching members:", error);
-    return NextResponse.json(
-      { error: "Failed to fetch members" },
-      { status: 500 }
-    );
-  }
-}
-
-/**
  * POST /api/admin/members
  * Create a new member
  */

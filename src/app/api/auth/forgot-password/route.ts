@@ -1,7 +1,24 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { createPasswordResetToken } from "@/lib/auth/password-reset";
 import { sendEmail } from "@/lib/email";
 import { getFromEmail, getAppUrl, buildPasswordResetEmailHtml } from "@/lib/email-compose";
+
+async function sendResetLink(email: string): Promise<void> {
+  try {
+    // null when there is no such account, or a link was sent moments ago
+    const token = await createPasswordResetToken(email);
+    if (!token) return;
+
+    await sendEmail({
+      from: getFromEmail("Westerville Lions"),
+      to: email,
+      subject: "Reset your password",
+      html: buildPasswordResetEmailHtml(`${getAppUrl()}/reset-password?token=${token}`),
+    });
+  } catch (error) {
+    console.error("Error sending the password reset link:", error);
+  }
+}
 
 /**
  * POST /api/auth/forgot-password
@@ -11,34 +28,15 @@ export async function POST(request: NextRequest) {
   try {
     const { email } = await request.json();
 
-    if (!email) {
+    if (typeof email !== "string" || !email.trim()) {
       return NextResponse.json(
         { error: "Email is required" },
         { status: 400 }
       );
     }
 
-    // Generate reset token (returns null if user not found)
-    const token = await createPasswordResetToken(email);
-
-    // Send reset email if token was created (user exists)
-    if (token) {
-      // getAppUrl() (src/lib/email-compose.ts, B-46): trailing-slash trimmed,
-      // absolute fallback. This site used to be the one of ~19 app-URL call
-      // sites with NO fallback at all — a bare `${process.env.NEXTAUTH_URL}`
-      // — so an unset env var would have carried a literal
-      // "undefined/reset-password?token=…" link. Fixed 2026-09-10; now
-      // consolidated onto the shared helper along with the rest.
-      const appUrl = getAppUrl();
-      const resetUrl = `${appUrl}/reset-password?token=${token}`;
-
-      await sendEmail({
-        from: getFromEmail("Westerville Lions"),
-        to: email,
-        subject: "Reset your password",
-        html: buildPasswordResetEmailHtml(resetUrl),
-      });
-    }
+    // After the response, so its timing does not reveal whether the account exists.
+    after(() => sendResetLink(email.trim()));
 
     // Always return success to prevent email enumeration
     return NextResponse.json({

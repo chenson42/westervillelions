@@ -98,6 +98,13 @@ import {
   RECONCILED_DONOR_LINK_AUDIT_ACTION,
 } from "@/lib/ledger";
 
+/** The letter's storage key is internal; the letter itself is read through its own route. */
+function withoutStorageKey<T extends { letterStorageKey: string | null } | undefined>(ack: T) {
+  if (!ack) return ack;
+  const { letterStorageKey: _key, ...rest } = ack;
+  return rest;
+}
+
 /**
  * Validates and normalizes a caller-supplied gift purpose. Shared by POST
  * (create) and PATCH mode='purpose' (edit) so the two entry points cannot
@@ -362,7 +369,7 @@ export async function POST(
       return inserted;
     });
 
-    return NextResponse.json(ack, { status: 201 });
+    return NextResponse.json(withoutStorageKey(ack), { status: 201 });
   } catch (error) {
     console.error("Error creating acknowledgment:", error);
     return NextResponse.json({ error: "Failed to create acknowledgment" }, { status: 500 });
@@ -557,7 +564,7 @@ export async function PATCH(
       .where(eq(ledgerAcknowledgments.id, existingAck.id))
       .returning();
 
-    return NextResponse.json(updated);
+    return NextResponse.json(withoutStorageKey(updated));
   } catch (error) {
     console.error("Error marking acknowledgment sent:", error);
     return NextResponse.json({ error: "Failed to update acknowledgment" }, { status: 500 });

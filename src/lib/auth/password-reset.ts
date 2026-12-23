@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { passwordResetTokens, users } from "@/lib/db/schema";
-import { eq, lte } from "drizzle-orm";
+import { and, eq, gt, lte, sql } from "drizzle-orm";
+import { clearUserPermissionCache } from "@/lib/permissions-server";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 
@@ -57,7 +58,8 @@ export async function hashPassword(plain: string): Promise<string> {
 /**
  * Create a password reset token for a user
  * @param email User's email address
- * @returns Token string or null if user not found
+ * @returns Token string, or null if there is no such user or one was issued in
+ *   the last two minutes (so the public form cannot flood a member's inbox)
  */
 export async function createPasswordResetToken(
   email: string
@@ -70,6 +72,17 @@ export async function createPasswordResetToken(
   if (!user) {
     return null;
   }
+
+  // Compared in SQL: created_at has no time zone, so a JavaScript Date would
+  // be read in the wrong one.
+  const recent = await db.query.passwordResetTokens.findFirst({
+    where: and(
+      eq(passwordResetTokens.userId, user.id),
+      gt(passwordResetTokens.createdAt, sql`now() - interval '2 minutes'`),
+    ),
+    columns: { id: true },
+  });
+  if (recent) return null;
 
   // Generate token
   const token = generateResetToken();
@@ -152,6 +165,9 @@ export async function resetPassword(
   await db.update(users)
     .set({ password: hashedPassword, updatedAt: new Date() })
     .where(eq(users.id, userId));
+
+  // Ends this account's other sessions (see src/lib/auth/session-token.ts).
+  clearUserPermissionCache(userId);
 
   // Delete used token
   const hashedToken = crypto.createHash("sha256").update(token).digest("hex");

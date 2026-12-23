@@ -1,3 +1,4 @@
+import { serializeJsonLd } from "@/lib/json-ld";
 import type { Metadata } from "next";
 import Image from "next/image";
 import { db } from "@/lib/db";
@@ -131,7 +132,7 @@ export default async function WhatWeDoPage() {
 
   return (
     <div className="min-h-screen bg-white">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumb) }} />
       <div className="bg-lions-blue text-white py-20">
         <div className="container mx-auto px-4 max-w-4xl">
           <p className="text-white/80 font-semibold uppercase tracking-widest text-sm mb-4">

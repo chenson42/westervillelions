@@ -98,7 +98,7 @@ describe("MembersPage — permission gate", () => {
   });
 
   it("session lacking members.view: redirects to /access-pending before any DB query", async () => {
-    vi.mocked(auth).mockResolvedValue({ user: { id: "user-1", name: "Pat" } } as never);
+    vi.mocked(auth).mockResolvedValue({ user: { id: "user-1", name: "Pat", memberId: "m1" } } as never);
     vi.mocked(hasFeature).mockResolvedValue(false);
 
     await expect(MembersPage()).rejects.toThrow("REDIRECT:/access-pending");
@@ -107,8 +107,17 @@ describe("MembersPage — permission gate", () => {
     expect(db.query.members.findMany).not.toHaveBeenCalled();
   });
 
-  it("session with members.view: does not redirect, and proceeds to query the member list", async () => {
+  it("an account with members.view but no linked member: redirects before any DB query", async () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: "user-1", name: "Pat" } } as never);
+    vi.mocked(hasFeature).mockImplementation(async (_id, feature) => feature === FEATURES.MEMBERS_VIEW);
+
+    await expect(MembersPage()).rejects.toThrow("REDIRECT:/access-pending");
+
+    expect(db.query.members.findMany).not.toHaveBeenCalled();
+  });
+
+  it("session with members.view: does not redirect, and proceeds to query the member list", async () => {
+    vi.mocked(auth).mockResolvedValue({ user: { id: "user-1", name: "Pat", memberId: "m1" } } as never);
     vi.mocked(hasFeature).mockResolvedValue(true);
     mockDbState.membersResult = [];
     // Only one db.select() call happens when there are zero members (the

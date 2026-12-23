@@ -5,6 +5,7 @@ import { homepageAnnouncements } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
+import { isSafeLink } from "@/lib/link-input";
 
 /**
  * PATCH /api/admin/announcements/[id]
@@ -45,6 +46,12 @@ export async function PATCH(
       // Announcements show only as homepage hero buttons, so the link cannot be cleared.
       if (typeof data.linkUrl !== "string" || !data.linkUrl.trim()) {
         return NextResponse.json({ error: "Link URL is required" }, { status: 400 });
+      }
+      if (!isSafeLink(data.linkUrl)) {
+        return NextResponse.json(
+          { error: "Link URL must start with / (a page on this site) or https://" },
+          { status: 400 }
+        );
       }
       updateFields.linkUrl = data.linkUrl.trim();
     }

@@ -4,8 +4,7 @@ import { db } from "@/lib/db";
 import { members, groups, groupMemberships } from "@/lib/db/schema";
 import Link from "next/link";
 import { and, eq, inArray } from "drizzle-orm";
-import { hasFeature } from "@/lib/permissions-server";
-import { FEATURES } from "@/lib/permissions";
+import { canViewMemberData } from "@/lib/member-access";
 import { getBoardPositionsByMemberId } from "@/lib/board-positions";
 import { MemberDirectory } from "@/components/members/member-directory";
 import { MemberDirectoryPrint } from "@/components/members/member-directory-print";
@@ -24,8 +23,9 @@ export default async function MembersPage() {
   // `/access-pending` exists to catch, could read every member's contact
   // details. Enforced here, before any DB query, per the Phase 1 analyst
   // review's verified-safe finding (all 52 users with any role already hold
-  // members.view).
-  if (!(await hasFeature(session.user.id, FEATURES.MEMBERS_VIEW))) {
+  // members.view). 2026-12-23: also requires a linked member record; see
+  // canViewMemberData().
+  if (!(await canViewMemberData(session.user))) {
     redirect("/access-pending");
   }
 

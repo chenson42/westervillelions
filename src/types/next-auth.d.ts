@@ -28,5 +28,6 @@ declare module "next-auth/jwt" {
     features?: string[];
     memberId?: string;
     isActive?: boolean;
+    passwordStamp?: string | null;
   }
 }

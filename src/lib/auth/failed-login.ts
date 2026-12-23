@@ -12,7 +12,7 @@
 
 import { db } from "@/lib/db";
 import { failedLoginAttempts } from "@/lib/db/schema";
-import { lt } from "drizzle-orm";
+import { and, count, eq, gt, lt } from "drizzle-orm";
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -28,6 +28,8 @@ export const FAILED_LOGIN_REASONS = [
   "deactivated",
   "bad_password",
   "oauth_deactivated",
+  "oauth_unverified_email",
+  "throttled",
 ] as const;
 export type FailedLoginReason = (typeof FAILED_LOGIN_REASONS)[number];
 
@@ -38,6 +40,8 @@ export const FAILED_LOGIN_REASON_LABELS: Record<FailedLoginReason, string> = {
   deactivated: "Deactivated account (password sign-in)",
   bad_password: "Incorrect password",
   oauth_deactivated: "Deactivated account (Google sign-in)",
+  oauth_unverified_email: "Google has not verified this email address",
+  throttled: "Refused: too many incorrect passwords",
 };
 
 // ---------------------------------------------------------------------------
@@ -83,7 +87,8 @@ export function pruneCutoff(now: Date = new Date()): Date {
 // ---------------------------------------------------------------------------
 
 /**
- * Fire-and-forget. MUST NEVER throw into the caller — authorize()/signIn
+ * Fire-and-forget, except that a wrong password awaits it so the throttle below
+ * can count the row. MUST NEVER throw into the caller — authorize()/signIn
  * must see zero effect from this call succeeding or failing, regardless of
  * DB availability. Independent of the existing lastLoginAt/auto-link/
  * admin-notify IIFE in src/lib/auth/index.ts's jwt callback — a bug in one
@@ -99,8 +104,8 @@ export function recordFailedLogin(params: {
   provider: FailedLoginProvider;
   reason: FailedLoginReason;
   userId?: string | null;
-}): void {
-  (async () => {
+}): Promise<void> {
+  return (async () => {
     try {
       await db.insert(failedLoginAttempts).values({
         attemptedEmail: normalizeAttemptedEmail(params.attemptedEmail),
@@ -115,4 +120,39 @@ export function recordFailedLogin(params: {
       // Swallow — recording must never affect the sign-in response.
     }
   })();
+}
+
+// ---------------------------------------------------------------------------
+// Password-guessing throttle
+// ---------------------------------------------------------------------------
+
+export const MAX_BAD_PASSWORDS = 10;
+export const BAD_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * True once an account has had MAX_BAD_PASSWORDS wrong passwords inside the
+ * window. Password sign-in then waits; Google sign-in and a password reset do
+ * not. Only `bad_password` rows count, so refused attempts never extend it.
+ *
+ * Fails open: a database error must not lock everyone out.
+ */
+export async function isPasswordSignInThrottled(
+  userId: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  try {
+    const [row] = await db
+      .select({ failures: count() })
+      .from(failedLoginAttempts)
+      .where(
+        and(
+          eq(failedLoginAttempts.userId, userId),
+          eq(failedLoginAttempts.reason, "bad_password"),
+          gt(failedLoginAttempts.createdAt, new Date(now.getTime() - BAD_PASSWORD_WINDOW_MS)),
+        ),
+      );
+    return (row?.failures ?? 0) >= MAX_BAD_PASSWORDS;
+  } catch {
+    return false;
+  }
 }

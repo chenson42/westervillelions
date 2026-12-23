@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { members, users } from "@/lib/db/schema";
 import { eq, sql, and, ne } from "drizzle-orm";
-import { hasFeature } from "@/lib/permissions-server";
+import { clearUserPermissionCache, getUserFeatures, hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
 import { syncClubMembersList } from "@/lib/google-groups";
 import {
@@ -66,6 +66,27 @@ export async function PATCH(
 
     if (!existing) {
       return NextResponse.json({ error: "Member not found" }, { status: 404 });
+    }
+
+    // This email becomes the linked account's sign-in address, and whoever
+    // reads that mailbox can reset its password. So changing it is refused when
+    // the account can do something the editor cannot; otherwise editing members
+    // would be a way to take over an administrator.
+    const linkedUsers = await db.query.users.findMany({
+      where: eq(users.memberId, id),
+      columns: { id: true },
+    });
+    if (data.email.trim().toLowerCase() !== (existing.email ?? "").toLowerCase()) {
+      const own = new Set(await getUserFeatures(session.user.id));
+      for (const linked of linkedUsers) {
+        const target = await getUserFeatures(linked.id);
+        if (!own.has(FEATURES.ADMIN_USERS) && target.some((feature) => !own.has(feature))) {
+          return NextResponse.json(
+            { error: "This member's account has permissions you don't have, so only an administrator can change their email" },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     // Reject case-insensitive duplicate email belonging to a different member
@@ -150,6 +171,7 @@ export async function PATCH(
       if (emailChanged && data.email) userUpdate.email = data.email.trim();
       if (activeChanged) userUpdate.isActive = newIsActive;
       await db.update(users).set(userUpdate).where(eq(users.memberId, existing.id));
+      for (const linked of linkedUsers) clearUserPermissionCache(linked.id);
     }
 
     // Unified provisioning gate — replaces the old "email changed, no linked

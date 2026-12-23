@@ -28,6 +28,24 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ---
 
+## DECISION-134: The session follows the database, and member data needs a linked member
+
+**Status:** Resolved
+**Date:** 2026-12-23
+
+**Decision:**
+1. `getAccountState(userId)` in `src/lib/permissions-server.ts` is the one loader of roles, features, member link and active flag, cached for 60 seconds per server process. Permission checks and the session (`refreshSessionToken()`, called by the NextAuth `jwt` callback on every read) both use it.
+2. A suspended or deleted account has no features and its session ends. A session also ends when the account's password has changed since it began; the token holds a short hash of the password hash, never the hash.
+3. On a database error the session keeps its last known state.
+4. Reading other members' data requires `canViewMemberData()`: `members.view` **and** a linked member record, or `members.edit`. `members.view` alone is held by every Google account that has ever signed in.
+5. Registration never accepts a password. The set-password link goes to the address on file.
+
+**Rationale:** Copying roles into a 30-day token made suspension and role removal ineffective until sign-out. A database session table would also fix it, but adds a table and a write per request; a cached read costs up to three queries a minute per active user and process. Failing closed on a database error would sign out the whole club during an outage, while pages already fail on their own query.
+
+**Impact:** Closes B-131 and unblocks B-136. New member-data pages must call `canViewMemberData()`. Any route that changes roles, the member link, the active flag or a password calls `clearUserPermissionCache()`.
+
+---
+
 ## DECISION-133: An itemized sweep is recorded entries-first from bank-confirmed gifts, with no typed bank amount, board minute or prior-year reason
 
 **Status:** Resolved (2026-12-21; promoted at Phase 6 after each factual sentence was re-read against QA's Phase 5 measurements; one wording amended at that re-read, see item 5 and the L7 residual). Amends DECISION-126 item 1 (the leg keeps "the board minute"), item 5 (the typed bank amount as a confirmation) and item 6 ("with a required reason"); supersedes DECISION-058's "board-minute-on-Sweep creation citation" for itemized sweeps (the lump path is already closed by `use_sweep_batch`). **DECISION-130 is unchanged and re-pinned** (see item 7).

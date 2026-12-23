@@ -51,9 +51,9 @@ export async function createPracticeSession(request: APIRequestContext, slug: st
       name: `E2E crew ${slug}`,
       slug,
       kind: "practice",
-      dropoffDate: "2026-12-18",
-      photoDate: "2026-12-19",
-      pickupDate: "2026-12-20",
+      dropoffDate: futureIsoDate(5),
+      photoDate: futureIsoDate(6),
+      pickupDate: futureIsoDate(7),
       windows: [WINDOW],
     },
   });

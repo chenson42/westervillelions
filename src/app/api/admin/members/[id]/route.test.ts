@@ -33,7 +33,11 @@ vi.mock("next/server", async (importOriginal) => ({
     void task();
   }),
 }));
-vi.mock("@/lib/permissions-server", () => ({ hasFeature: vi.fn() }));
+vi.mock("@/lib/permissions-server", () => ({
+  hasFeature: vi.fn(),
+  getUserFeatures: vi.fn(() => Promise.resolve([])),
+  clearUserPermissionCache: vi.fn(),
+}));
 vi.mock("@/lib/google-groups", () => ({
   syncClubMembersList: vi.fn(() => Promise.resolve({ ok: true })),
 }));
@@ -60,6 +64,9 @@ vi.mock("@/lib/db", () => ({
       },
       users: {
         findFirst: vi.fn(() => Promise.resolve(mockDbState.usersFindFirstResult)),
+        findMany: vi.fn(() =>
+          Promise.resolve(mockDbState.usersFindFirstResult ? [mockDbState.usersFindFirstResult] : [])
+        ),
       },
     },
     update: vi.fn((table: unknown) => ({
@@ -79,7 +86,7 @@ vi.mock("@/lib/db", () => ({
 
 import { PATCH } from "./route";
 import { auth } from "@/lib/auth";
-import { hasFeature } from "@/lib/permissions-server";
+import { getUserFeatures, hasFeature } from "@/lib/permissions-server";
 import { syncClubMembersList } from "@/lib/google-groups";
 import { members } from "@/lib/db/schema";
 
@@ -210,5 +217,38 @@ describe("PATCH /api/admin/members/[id] — membershipType (DECISION-064)", () =
 
     expect(response.status).toBe(200);
     expect(mockDbState.updates[0].set.membershipType).toBe("active");
+  });
+});
+
+describe("PATCH /api/admin/members/[id] — changing the email of a more privileged account", () => {
+  const change = { ...VALID_BODY, email: "new@example.com" };
+  const features = (byUser: Record<string, string[]>) =>
+    vi.mocked(getUserFeatures).mockImplementation(async (id) => byUser[id] ?? []);
+
+  beforeEach(() => {
+    vi.mocked(hasFeature).mockResolvedValue(true);
+    mockDbState.membersFindFirstQueue = [{ ...EXISTING_MEMBER }, null];
+    mockDbState.usersFindFirstResult = { id: "target" };
+  });
+
+  it("403s before any write when the account can do something the editor cannot", async () => {
+    features({ "user-1": ["members.view", "members.edit"], target: ["members.view", "admin.users"] });
+    const response = await PATCH(makeRequest(change), makeParams());
+    expect(response.status).toBe(403);
+    expect(mockDbState.updates).toHaveLength(0);
+  });
+
+  it("allows it when the account holds nothing the editor lacks", async () => {
+    features({ "user-1": ["members.view", "members.edit"], target: ["members.view"] });
+    expect((await PATCH(makeRequest(change), makeParams())).status).toBe(200);
+  });
+
+  it("allows a user administrator, and any edit that leaves the email alone", async () => {
+    features({ "user-1": ["admin.users"], target: ["ledger.manage"] });
+    expect((await PATCH(makeRequest(change), makeParams())).status).toBe(200);
+
+    features({ "user-1": ["members.edit"], target: ["admin.users"] });
+    mockDbState.membersFindFirstQueue = [{ ...EXISTING_MEMBER }, null];
+    expect((await PATCH(makeRequest({ ...VALID_BODY, phone: "x" }), makeParams())).status).toBe(200);
   });
 });

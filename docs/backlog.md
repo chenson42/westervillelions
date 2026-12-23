@@ -95,7 +95,7 @@ was deleted on the strength of this review alone.
 - B-113 — Start-a-new-fiscal-year flow.
 - B-115 — Complete audit coverage and one audit page.
 - B-122 — Email operations for the treasurer role.
-- B-131 — Refresh JWT features and `isActive` on a short TTL, so a role change or deactivation does not wait for sign-out
+- B-131 — Refresh JWT features and `isActive` on a short TTL, so a role change or deactivation does not wait for sign-out — done in v1.109.0
 - B-132 — Board-visible reader for non-transaction ledger audit rows (fold into B-115)
 - B-135 — Inventory every surface that renders persisted email bodies or other credential-bearing rows
 - B-137 — A front door for roles without `admin.dashboard`
@@ -473,6 +473,14 @@ was deleted on the strength of this review alone.
 
 ## Soon
 
+- [ ] **B-239 — Turnstile on the public RSVP form.**
+  (added 2026-12-23 from `docs/reviews/2026-12-23-security.md` L9; low)
+  The contact, newsletter, membership and registration forms check Turnstile; the guest RSVP form does not. Add the widget to `public-rsvp-form.tsx` and verify the token in the route for signed-out requests only, using `verifyTurnstile()`.
+
+- [ ] **B-240 — `ack-queue-workflow.spec.ts` leaves its rows behind.**
+  (added 2026-12-23; test hygiene)
+  Teardown deletes the transaction with no `reason`, so the route answers 400, and it would refuse a sent acknowledgment anyway. Every run leaves one 2096-08-15 row in the dev database, and a run that stops early makes the next one fail on two matching rows. Match rows by this run's own transaction, and clean up directly in the database.
+
 - [ ] **B-238 — Measure the sweep's two unmeasured pieces.**
   (added 2026-12-21 from `docs/work-log/2026-12-21-sweep-select-and-confirm.md` Phase 6, DECISION-133; priority: should-do, low effort)
   The empty state "N gifts are waiting for their bank deposit to be matched" is pinned only by static-markup tests, because the shared dev database always has a ready gift; give it a deterministic e2e. After the first entries-first sweep on production, confirm in the next Club reconciliation that the unmatched leg appears as an outstanding payment (`reconciliation-outstanding.ts`) and record the observation in DECISION-133's residual risks.
@@ -807,7 +815,8 @@ was deleted on the strength of this review alone.
   A narrow permission (view and retry failed emails) bindable to `treasurer`, instead of overloading `admin.users`; hide the Email Queue nav entry from those who lack it (today it is visible to every admin-area user, who is then redirected away; see B-111); a manual "dismiss with reason" for stuck rows (today SQL). **When scheduled, fold in B-81 (stranded `pending` rows invisible) and B-72 (permanent versus transient failure in the retry UI); those stay open until then.** Statements, receipts and reminders all depend on mail, and a non-admin treasurer today cannot see or retry a failed send. A bounce is still invisible (B-47). Related: B-66, B-74. Audit rows X1, X2, X3.
   **Amendment (2026-10-02, v1.88.0):** The access half shipped in v1.88.0 via `email_queue.manage` (DECISION-115), bound to `admin` and `treasurer`: a non-admin treasurer can open the Email Queue and retry a failed send, the nav entry now carries the key so it is hidden from those who lack it, and the page redacts credentials for every viewer. For one release the queue also accepts `admin.users` so existing administrators are not bounced; removing that is B-136. **Still open here:** a manual "dismiss with reason" for stuck rows (today SQL), B-81 (stranded `pending` rows invisible) and B-72 (permanent versus transient failure in the retry UI). A bounce is still invisible (B-47).
 
-- [ ] **B-131 — Refresh JWT features and `isActive` on a short TTL.**
+- [x] **B-131 — Refresh JWT features and `isActive` on a short TTL.**
+  **Done 2026-12-23 (v1.109.0, DECISION-134):** the session reads the same 60-second account cache as the permission checks. B-136 is unblocked.
   (added 2026-10-02 from Phase 2 of `docs/work-log/2026-10-02-treasurer-permission-baseline.md`; DECISION-115 item 8)
   Roles and features reach the JWT only at sign-in (`src/lib/auth/index.ts` loads them when `!token.roles || trigger === "update"`, and nothing calls `update()`), while the proxy, admin layout and sidebar read the JWT and pages and APIs read the database. So a role change, a new permission key, or a deactivation takes effect for the proxy and sidebar only after sign-out (cookie lifetime is the NextAuth default of 30 days). Proposed: store `token.featuresCheckedAt` and re-run the existing load block when it is older than about five minutes, failing soft on a database error inside the JWT callback; as a side benefit it refreshes `isActive`, which today keeps passing the proxy until the cookie expires. Deliberately not done in B-111 because it changes the shared authentication path that runs on every proxy request, `src/lib/auth/index.ts` has no test file, and the deactivation semantics need a decision of their own. Needs tests for the refresh, the TTL and the fail-soft path. Priority: medium; B-111's release is the first time an existing administrator is bounced by it (Email Queue).
   **Amendment (2026-10-02):** B-111 shipped without bouncing existing administrators: the Email Queue accepts `email_queue.manage` or `admin.users` for one release (DECISION-115 items 3 and 8). B-131 now also gates B-136, which removes that allowance and must wait for B-131 or 30 days.

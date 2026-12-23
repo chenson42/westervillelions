@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { campaigns } from "@/lib/db/schema";
 import { hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
+import { isZeffyLink } from "@/lib/link-input";
 
 /**
  * GET /api/admin/campaigns
@@ -62,6 +63,13 @@ export async function POST(request: NextRequest) {
     if (!data.title || !data.zeffyLink) {
       return NextResponse.json(
         { error: "Title and Zeffy link are required" },
+        { status: 400 }
+      );
+    }
+
+    if (!isZeffyLink(data.zeffyLink)) {
+      return NextResponse.json(
+        { error: "The Zeffy link must be an https:// address on zeffy.com" },
         { status: 400 }
       );
     }
