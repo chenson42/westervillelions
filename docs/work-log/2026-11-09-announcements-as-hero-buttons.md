@@ -42,3 +42,9 @@ One guarded `INSERT INTO events … WHERE NOT EXISTS (same title and start)`: "A
 
 - **Before:** events 51; featured upcoming 1 (Rudolph Run 2026).
 - **After:** events 52; featured upcoming 2. New id `40886eae-252c-4cbf-89a1-b2cacbbfa4e1`.
+
+## Production write — Rudolph Run registration link (2026-11-09)
+
+User's words: "also, the save the date event for the rudolph run. can you add the link to sign up for the rudolph run?" then the RunSignup URL.
+
+One guarded `UPDATE events SET description = replace(…)` on the Rudolph Run 2026 event (`1e174806-…`), inserting a bold "Register for the Rudolph Run" markdown link to the RunSignup race page after the race-day paragraph; guarded on the link not already present. Before: description length 1552, no RunSignup link. After: 1664, link present. Verified the link renders on the live event page.

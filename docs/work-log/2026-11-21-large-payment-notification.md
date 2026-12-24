@@ -796,3 +796,11 @@ returning id
 **Result:** 1 row updated. Pending count after: 0. The row is a self-approval on the record (the approver is the recorder), at the user's explicit choice; the board minute text says how it was approved. No board notice was sent for it (the notice code is not deployed yet).
 
 **e2e/ledger-sweep-batch-api.spec.ts (concurrent file):** QA's rewrite keeps the 2026-11-05-e2e-fixture-isolation fix's intent (privacy assertions over every notice since the file baseline; content assertions scoped to the test's own create). The file is committed with this pipeline; `e2e/social-requests-flow.spec.ts` stays with the other pipeline.
+
+# Deploy record (orchestrator, 2026-11-21)
+
+- Pushed as `6775d11` (v1.104.0) plus `5df4974` (speakers work-log), `631137d..5df4974`. Pending count read 0 immediately before the push.
+- Live about 165 s after the push: `GET /admin/ledger/approvals` answers 307 to `/admin/ledger`; `POST /api/admin/ledger/transactions/<id>/approve` answers 404.
+- Post-deploy pending count: 0 (0 standalone, 0 pair legs, 0 sweep copies).
+- /pre-push: tsc, lint (0 errors), 5695/5695 unit, build pass, audit pass, PII clean. Full e2e: 390 passed, 4 failed, 8 did not run; on rerun of the 4 specs, 31 passed and 1 failed (`e2e/santas-workshop.spec.ts:105`, `networkidle` timeout while the live Zeffy iframe loads in the page's open state; not touched by this change).
+- Open: B-218 (confirm the first real notice reaches board@).

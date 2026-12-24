@@ -48,6 +48,9 @@ import { BOARD_EMAIL } from "../src/lib/club-contacts";
 const MEMBER_EMAIL = `qa-social-requests-member-${Date.now()}@example.test`;
 const REVIEWER_EMAIL = `qa-social-requests-reviewer-${Date.now()}@example.test`;
 const PASSWORD = "E2eSocialRequestsGate!2026";
+// Run-unique so a row left behind by an earlier aborted run can never match this run's
+// text assertion (strict-mode violation on two matches).
+const FIXTURE_POST_COPY = `QA Gate Fixture Social Request ${Date.now()}`;
 
 let memberUserId: string | undefined;
 let memberMemberId: string | undefined;
@@ -102,7 +105,7 @@ test.beforeAll(async () => {
       requesterEmailSnapshot: otherOwner.email,
       status: "submitted",
       platforms: ["facebook"],
-      postCopy: "QA Gate Fixture Social Request",
+      postCopy: FIXTURE_POST_COPY,
       submittedAt: new Date(),
     })
     .returning({ id: socialRequests.id });
@@ -238,7 +241,7 @@ test.describe("a board_member (holds social_requests.review) at the social-reque
 
     // Assert
     expect(page.url()).toContain("/admin/social-requests");
-    await expect(page.getByText("QA Gate Fixture Social Request")).toBeVisible();
+    await expect(page.getByText(FIXTURE_POST_COPY)).toBeVisible();
   });
 });
 
