@@ -57,9 +57,10 @@ export default async function AdminLedgerReconciliationPage({
       })),
   );
 
-  const sessions = await getReconciliationSessions(
-    activeStatus === "all" ? {} : { status: activeStatus },
-  );
+  // Fetched once: the tabs filter here; the new-session form needs them all.
+  const allSessions = await getReconciliationSessions();
+  const sessions =
+    activeStatus === "all" ? allSessions : allSessions.filter((s) => s.status === activeStatus);
 
   return (
     <div className="space-y-6">
@@ -83,7 +84,7 @@ export default async function AdminLedgerReconciliationPage({
             once it ties out.
           </p>
         </div>
-        {canRecord && <NewReconciliationSessionForm accounts={eligibleAccounts} />}
+        {canRecord && <NewReconciliationSessionForm accounts={eligibleAccounts} sessions={allSessions} />}
       </div>
 
       <div className="flex flex-wrap gap-2 border-b border-gray-200 pb-0">

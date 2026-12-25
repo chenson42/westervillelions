@@ -1526,9 +1526,17 @@ export const ledgerReconciliationSessions = pgTable(
       .references(() => ledgerBankAccounts.id, { onDelete: "cascade" }),
     statementPeriodStart: date("statement_period_start").notNull(),
     statementPeriodEnd: date("statement_period_end").notNull(),
-    openingBalanceCents: integer("opening_balance_cents").notNull(),
-    closingBalanceCents: integer("closing_balance_cents").notNull(),
+    // Nullable (DECISION-135): blank until entered; Close requires both. Blank is never 0.
+    openingBalanceCents: integer("opening_balance_cents"),
+    closingBalanceCents: integer("closing_balance_cents"),
+    // Chase's own running Balance after the newest in-period row of the latest download
+    // that carried one, and that row's date. Stored because same-day rows have no order.
+    bankBalanceCents: integer("bank_balance_cents"),
+    bankBalanceDate: date("bank_balance_date"),
     status: text("status").notNull().default("open"), // 'open' | 'closed'
+    // uploadedAt, csvFilename and csvRowCount describe the LATEST upload; a session
+    // takes any number of additive uploads, and a file older than what is loaded
+    // leaves these three alone (DECISION-135).
     uploadedAt: timestamp("uploaded_at", { withTimezone: true }),
     csvFilename: text("csv_filename"), // display-only; the file itself is never stored (parse-and-discard)
     csvRowCount: integer("csv_row_count"),
@@ -1583,10 +1591,15 @@ export const ledgerBankLines = pgTable(
     checkOrSlipNumber: text("check_or_slip_number"),
     balanceCents: integer("balance_cents"), // Chase's running balance; display-only, not used in tie-out math
     inStatementPeriod: boolean("in_statement_period").notNull().default(true),
+    // Set by an upload whose date range covers this row but which does not contain it;
+    // cleared if a later file does. Advice only: nothing is deleted by an upload.
+    notInLatest: boolean("not_in_latest").notNull().default(false),
     dedupeKey: text("dedupe_key").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    // The key ends in an occurrence index; a repeat upload compares identity counts and
+    // gives each new row the lowest unused index (planUpload in reconciliation-upload.ts).
     unique("ledger_bank_lines_session_dedupe_key").on(t.sessionId, t.dedupeKey),
     index("ix_ledger_bank_lines_session_period").on(t.sessionId, t.inStatementPeriod),
     index("ix_ledger_bank_lines_check_slip").on(t.bankAccountId, t.checkOrSlipNumber), // shape inc3's auto-match will need

@@ -39,6 +39,7 @@ was deleted on the strength of this review alone.
 - B-111 — Treasurer permission baseline: bind or split `ledger.manage`, fix two gating mismatches.
 
 **Soon**
+- B-242 — Refuse edits and deletion of a transaction matched in an open reconciliation session
 - B-210 — Santa's Workshop: copy scenes into another session (and an "Include the scenes" checkbox on Clone session) — before Dec 14 (shipped v1.102.0)
 - B-211 — Santa's Workshop: storybook PDF of the collage storyline ("Save as PDF" print route) — target Dec 11, hard stop Dec 16 (shipped v1.102.0)
 - B-212 — Santa's Workshop: real-phone checks of scene capture (offline queue, scene deleted while queued, iOS "Choose a saved photo") — before the event
@@ -129,7 +130,6 @@ was deleted on the strength of this review alone.
 - B-59 — Event type field + public calendar badges
 - B-87 — Email Queue tables clip their right-hand columns on a phone
 - B-89 — Reimbursements admin table: Mark Paid and Reject are off-screen at 360px
-- B-91 — Reconciliation session detail page scrolls sideways on a phone
 - B-98 — Mirror-direction pointer: a Club entry whose money is in the Foundation's bank account (delete here, enter on the Foundation's register)
 - B-99 — Make lock next steps visible on phones, and add the bank-account help text.
 - B-105 — The reconciliation match route re-verifies the transaction under a lock
@@ -138,6 +138,12 @@ was deleted on the strength of this review alone.
 - B-162 — The Approvals page offers Approve and Reject by an expense-leg-only recorder check
 
 **Later**
+- B-241 — Move a match to a replacement bank row in one step
+- B-243 — One upload feeds every open reconciliation session
+- B-244 — Upload history and a new-since-last-upload marker
+- B-247 — Month-end download read as older when the bank re-dates its newest row
+- B-245 — Serialize the later-month-closed rule between Reopen and Close
+- B-246 — Transfer-pair delete and PATCH both lock out of id order
 - B-170 — White Cane page after the campaign: where-it-went line, roll forward, optional `/donate` card
 - B-167 — Santa's Workshop family tracking and volunteer check-in (event phase 2)
 - B-168 — Santa's Workshop memory book builder and paperless delivery (event phase 3)
@@ -473,6 +479,10 @@ was deleted on the strength of this review alone.
 
 ## Soon
 
+- [ ] **B-242 — Refuse amount or flow edits and deletion of a transaction matched in an open reconciliation session.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; priority: should-do)
+  The edit and delete routes only refuse a bank-account change for a row matched in an open session. Close re-checks the match and refuses (DECISION-135 item 7), but the treasurer finds out late. Refuse at PATCH, DELETE and split with a plain "unmatch it first". **Include the edit-just-before-Close gap:** PATCH and split read the row unlocked and write by id, so a request that reads before a Close commits can still change a just-reconciled row. It predates DECISION-135; measured 2026-12-25 with both requests sent at the same moment: 6 of 20 runs. The fix is to pin "not reconciled" inside the UPDATE (or re-read under `FOR UPDATE`), without taking a session lock.
+
 - [ ] **B-239 — Turnstile on the public RSVP form.**
   (added 2026-12-23 from `docs/reviews/2026-12-23-security.md` L9; low)
   The contact, newsletter, membership and registration forms check Turnstile; the guest RSVP form does not. Add the widget to `public-rsvp-form.tsx` and verify the token in the route for signed-out requests only, using `verifyTurnstile()`.
@@ -574,6 +584,7 @@ was deleted on the strength of this review alone.
 - [ ] **B-225 — Reconciliation: a way to bring a late, back-dated bank row into its closed month.**
   (added 2026-12-03 from `docs/work-log/2026-12-03-reconciliation-out-of-period-rows.md`; priority: should-do, after the treasurer decides on the two rows below)
   Upload is one-shot per session, so a bank row the bank posted late with an earlier date (Administrative Checking +$104.00 dated 2026-09-21; a $20.00 Administrative → Foundation transfer dated 2026-10-01) can never be matched in its own month: it shows "Not in any reconciled month" in later sessions. Options: let a reopened session accept a second upload deduped against its existing lines, or let a later session adopt a specific out-of-period row. Needs Phase 1 with the treasurer.
+  **Update 2026-12-25 (DECISION-135):** open and reopened months will accept further uploads (shipped in v1.110.0). A late row the statement's closing balance never included is still unsolved: adding it stops that month tying out.
 
 - [ ] **B-229 — Drop `ledger_reimbursements.receipt_storage_key` and the one-release compatibility.**
   (added 2026-12-21 from `docs/work-log/2026-12-21-reimbursement-multiple-receipts.md`; priority: should-do, small; do after one release with no reads, confirm with `grep` that only the reader module names the column)
@@ -896,7 +907,7 @@ was deleted on the strength of this review alone.
   clip on a phone) and B-91 (reconciliation detail page); consider fixing the Ledger tables together.
   Priority: should-do.
 
-- [ ] **B-91 — The reconciliation session detail page scrolls sideways on a phone.**
+- [x] **B-91 — The reconciliation session detail page scrolls sideways on a phone.**
   (added 2026-10-01 from Phase 5/6 of `docs/work-log/2026-10-01-discard-reconciliation-session.md`; pre-existing, found by qa)
   At a 360px viewport `/admin/ledger/reconciliation/[sessionId]` has a document width of 848px. The cause is the
   bank-lines `<table class="min-w-full">` (839px) in the matching grid (`reconciliation-matching-grid.tsx`), which
@@ -904,6 +915,7 @@ was deleted on the strength of this review alone.
   table in `overflow-x-auto` (or a stacked card layout per row on small screens), then re-measure at 360px with an
   open session that has bank lines; check the unmatched-transactions list on the same page while there.
   Priority: low-to-medium (the treasurer reconciles on whatever device is nearest). Related: B-87, B-89.
+  **Shipped in v1.110.0 (2026-12-25).** The cause was an absolutely positioned screen-reader header escaping the scroll box, on the session page and the session list; `relative` on the wrapper contains it.
 
 - [ ] **B-87 — Email Queue tables clip their right-hand columns on a phone.**
   (added 2026-10-01, from Phase 6 of `docs/work-log/2026-10-01-email-queue-retention.md`; pre-existing, found by qa at 360px)
@@ -1485,6 +1497,24 @@ was deleted on the strength of this review alone.
 
 ## Later
 
+- [ ] **B-241 — Move a match from a replaced bank row to its replacement in one step.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; low) Today: Remove the flagged row, then match again. Matters mostly for batch matches.
+
+- [ ] **B-243 — One upload feeds every open reconciliation session on the account.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; low) A download spanning two open months is uploaded twice today.
+
+- [ ] **B-244 — Upload history and a "new since last upload" marker on bank rows.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; low)
+
+- [ ] **B-245 — Serialize the "later month already closed" rule between Reopen and Close.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; low) Each locks only its own session row, so closing April while reopening March can leave March open under a closed April. Measured 2026-12-25: a Reopen sent up to 400 ms after a Close got through every time on the dev setup; one at a time it is refused. A per-account lock would fix it.
+
+- [ ] **B-247 — A month-end download can be read as an older file when the bank re-dates its newest row backwards.**
+  (added 2026-12-25 from Phase 5 of `docs/work-log/2026-12-25-month-long-reconciliation.md`; low) If the newest loaded row moves to an earlier date and the file holds nothing later, the file ends before what is loaded: the stale row is not flagged and Close still asks for an upload made after month end. Workaround: unmatch and remove the old row, then upload again. Pending rows, the usual re-dated ones, are never stored, so this should be rare. `reconciliation-upload.ts` (`olderFile`).
+
+- [ ] **B-246 — Transfer-pair delete and `PATCH ?both` lock the two rows out of id order.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; low) Either can deadlock with Close or Reopen when both legs sit in one session; Postgres aborts one side with nothing partly written. The session routes answer 409 "try again"; the ledger route returns 500. Lock both legs in ascending id, or map 40P01. Believed, unmeasured (LC7).
+
 - [ ] **B-170 — White Cane page after the campaign: where-it-went line, roll forward, optional `/donate` card.**
   (added 2026-10-11 from `docs/work-log/2026-10-11-white-cane-page.md`, Phase 3; priority: after Oct 31, 2026)
   When the window closes, add a "where it went" line to `/white-cane` with the total and the funded projects (board facts, not ours). (Updated 2026-10-12: the page already rolls forward on its own each September; next year needs only a new Zeffy share link in `campaign-facts.ts` if the form changes.) Optionally add a `campaigns` row so `/donate` lists the White Cane card during the window (deactivate Nov 1); the page itself stays DB-free by design.
@@ -1652,6 +1682,7 @@ was deleted on the strength of this review alone.
 - [ ] **B-116 — Reconciliation input flexibility.**
   (added 2026-10-01 from `docs/reviews/2026-10-01-treasurer-self-sufficiency.md`, NEW-9; audit priority P2)
   Edit an open session's period and balances (no PATCH exists; today a typo means Discard and recreate, and a closed session needs Reopen then Discard under manage); replace the CSV in an open session (one upload per session today); make the bank-statement parser pluggable. Chase format is the only parser, so a bank change is a developer task: this moves from "fine" to "blocker" if the club changes banks (audit open question 3). Related: B-22 (batch-match correction), B-23 (auto-suggest a batch match). Audit rows M11, M13.
+  **Update 2026-12-25 (DECISION-135):** editing balances and additive re-upload are in that feature (shipped in v1.110.0). What remains here: editing a session's period and a pluggable parser.
 
 - [ ] **B-124 — Compliance filing editing.**
   (added 2026-10-01 from `docs/reviews/2026-10-01-treasurer-self-sufficiency.md`, NEW-16; audit priority P3)

@@ -13,10 +13,13 @@ vi.mock("@/lib/reconciliation-queries", () => ({
   getBankLinesForSession: vi.fn(),
   getCandidateTransactionsForMatching: vi.fn(),
   getTieOutAssembly: vi.fn(),
+  getMatchedTransactionsForSession: vi.fn(),
   discardOpenSession: vi.fn(),
 }));
+vi.mock("@/lib/reconciliation-writes", () => ({ saveBalances: vi.fn() }));
 
-import { DELETE } from "./route";
+import { DELETE, PATCH } from "./route";
+import { saveBalances } from "@/lib/reconciliation-writes";
 import { auth } from "@/lib/auth";
 import { hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
@@ -134,5 +137,62 @@ describe("DELETE reconciliation session", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Failed to discard reconciliation session" });
     spy.mockRestore();
+  });
+});
+
+describe("PATCH balances", () => {
+  const patch = (body: unknown, sessionId = SESSION_ID) =>
+    PATCH({ json: async () => body } as unknown as NextRequest, {
+      params: Promise.resolve({ sessionId }),
+    });
+  const mockSave = vi.mocked(saveBalances);
+  beforeEach(() => {
+    mockSave.mockResolvedValue({
+      outcome: "saved",
+      result: { sessionId: SESSION_ID, openingBalanceCents: 0, closingBalanceCents: null },
+    });
+  });
+
+  it("403 without ledger.record; non-UUID is 404", async () => {
+    grant([]);
+    expect((await patch({ openingBalanceCents: 1 })).status).toBe(403);
+    grant([FEATURES.LEDGER_RECORD]);
+    expect((await patch({ openingBalanceCents: 1 }, "nope")).status).toBe(404);
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it.each([[{}], [null], [{ openingBalanceCents: "1" }], [{ closingBalanceCents: 1.5 }]])(
+    "400 invalid_balance for %o",
+    async (body) => {
+      const res = await patch(body);
+      expect(res.status).toBe(400);
+      expect((await res.json()).code).toBe("invalid_balance");
+      expect(mockSave).not.toHaveBeenCalled();
+    },
+  );
+
+  it("sends only the keys present, keeping 0 and null, with canManage", async () => {
+    const res = await patch({ openingBalanceCents: 0, closingBalanceCents: null });
+    expect(res.status).toBe(200);
+    expect(mockSave).toHaveBeenLastCalledWith({
+      sessionId: SESSION_ID,
+      actorUserId: USER_ID,
+      canManage: false,
+      patch: { openingBalanceCents: 0, closingBalanceCents: null },
+    });
+    grant([FEATURES.LEDGER_RECORD, FEATURES.LEDGER_MANAGE]);
+    await patch({ closingBalanceCents: 5 });
+    expect(mockSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canManage: true, patch: { closingBalanceCents: 5 } }),
+    );
+  });
+
+  it.each([
+    ["manage_required", 403],
+    ["not_open", 409],
+    ["not_found", 404],
+  ] as const)("%s -> %i", async (outcome, status) => {
+    mockSave.mockResolvedValue({ outcome });
+    expect((await patch({ openingBalanceCents: 1 })).status).toBe(status);
   });
 });

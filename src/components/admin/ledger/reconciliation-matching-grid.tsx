@@ -10,43 +10,67 @@ import type {
   MatchedTransactionRow,
 } from "@/lib/reconciliation-queries";
 import type { LedgerFund, LedgerCategory } from "@/lib/db/schema";
-import type { OutOfPeriodStatus } from "@/lib/reconciliation";
+import {
+  formatBankDollars,
+  isRemovableLine,
+  type OutOfPeriodStatus,
+  type ReconErrorBody,
+  type RemoveLineResponse,
+} from "@/lib/reconciliation";
 import { formatCalendarDate } from "@/lib/format-date";
+import { monthDayLabel, monthYearLabel } from "./reconciliation-bank-status";
 import ReconciliationMatchPicker from "./reconciliation-match-picker";
 import ReconciliationCreateFromBankLineDialog from "./reconciliation-create-from-bank-line-dialog";
 import CorrectReimbursementDialog from "./correct-reimbursement-dialog";
 import type { CreateFromBankLineCandidate } from "@/lib/ledger-reimbursement-correction";
 
-/** "2026-09-01" → "September 2026" (statement months only; no time zone math). */
-function formatPeriodMonth(periodStart: string): string {
-  const [y, m] = periodStart.split("-").map(Number);
-  const names = [
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
-  ];
-  return `${names[m - 1] ?? ""} ${y}`;
-}
-
-function OutOfPeriodBadge({ status }: { status: OutOfPeriodStatus | undefined }) {
-  if (status?.kind === "reconciled") {
-    return (
-      <span className="inline-flex items-center rounded-lg bg-gray-100 border border-gray-200 text-gray-700 text-xs font-semibold px-2 py-0.5">
-        Reconciled in {formatPeriodMonth(status.periodStart)}
-      </span>
-    );
-  }
-  if (status?.kind === "unmatched_elsewhere") {
-    return (
-      <span className="inline-flex items-center rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold px-2 py-0.5">
-        Unmatched in {formatPeriodMonth(status.periodStart)}
-      </span>
-    );
-  }
+function Badge({ tone, children }: { tone: "gray" | "amber" | "red"; children: React.ReactNode }) {
+  const tones = {
+    gray: "bg-gray-100 border-gray-200 text-gray-700",
+    amber: "bg-amber-50 border-amber-200 text-amber-800",
+    red: "bg-red-50 border-red-200 text-red-800",
+  };
   return (
-    <span className="inline-flex items-center rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs font-semibold px-2 py-0.5">
-      Not in any reconciled month
+    <span
+      className={`inline-flex items-center rounded-lg border text-xs font-semibold px-2 py-0.5 ${tones[tone]}`}
+    >
+      {children}
     </span>
   );
+}
+
+export function OutOfPeriodBadge({ status }: { status: OutOfPeriodStatus | undefined }) {
+  const red = <Badge tone="red">Not in any reconciled month</Badge>;
+  if (!status) return red;
+  switch (status.kind) {
+    case "reconciled":
+      return <Badge tone="gray">Matched in {monthYearLabel(status.periodStart)}</Badge>;
+    case "unmatched_elsewhere":
+      return <Badge tone="amber">Unmatched in {monthYearLabel(status.periodStart)}</Badge>;
+    case "belongs_to":
+      return <Badge tone="gray">Belongs to {monthYearLabel(status.monthStart)}</Badge>;
+    case "in_no_period":
+      return red;
+    default: {
+      const unhandled: never = status;
+      return unhandled;
+    }
+  }
+}
+
+/** The body of the "Remove this bank row?" confirmation. */
+export function removeRowDescription(row: {
+  postingDate: string;
+  amountCents: number;
+  matchCount: number;
+}): string {
+  const entries =
+    row.matchCount === 0
+      ? ""
+      : row.matchCount === 1
+        ? " Its 1 matched ledger entry goes back to unmatched."
+        : ` Its ${row.matchCount} matched ledger entries go back to unmatched.`;
+  return `This deletes the ${monthDayLabel(row.postingDate)} row for ${formatBankDollars(row.amountCents)} from this session.${entries} No ledger entry is changed or deleted. If the bank reworded or re-dated this item, match the existing entry to the new row; do not create a second entry. If the row is real, uploading a file that has it brings it back.`;
 }
 
 function formatDollars(cents: number): string {
@@ -80,6 +104,10 @@ interface ReconciliationMatchingGridProps {
   /** Out-of-period line id → where its copy lives (getOutOfPeriodStatuses).
    *  Those rows are display-only here: no Match / Create (the routes 409). */
   outOfPeriodStatuses: Record<string, OutOfPeriodStatus>;
+  /** Open, can record, and (never reopened or can manage). */
+  canRemove: boolean;
+  /** Matched rows whose entries no longer add up to the row. */
+  mismatchLineIds: string[];
 }
 
 /**
@@ -111,6 +139,8 @@ export default function ReconciliationMatchingGrid({
   canRecord,
   bankAccountId,
   outOfPeriodStatuses,
+  canRemove,
+  mismatchLineIds,
 }: ReconciliationMatchingGridProps) {
   const router = useRouter();
   const [matchPickerLine, setMatchPickerLine] = useState<BankLineWithMatch | null>(null);
@@ -125,6 +155,7 @@ export default function ReconciliationMatchingGrid({
   const [unmatchTarget, setUnmatchTarget] = useState<{ matchId: string; label: string } | null>(
     null,
   );
+  const [removeTarget, setRemoveTarget] = useState<BankLineWithMatch | null>(null);
   const [showOutOfPeriod, setShowOutOfPeriod] = useState(false);
   const [expandedLineIds, setExpandedLineIds] = useState<Set<string>>(new Set());
 
@@ -182,9 +213,36 @@ export default function ReconciliationMatchingGrid({
       toast.error(
         err instanceof Error ? err.message : "Could not unmatch this transaction. Try again."
       );
+      router.refresh();
     } finally {
       setUnmatchTarget(null);
     }
+  }
+
+  async function handleRemove() {
+    const line = removeTarget;
+    if (!line) return;
+    setRemoveTarget(null);
+    try {
+      const res = await fetch(
+        `/api/admin/ledger/reconciliation/sessions/${sessionId}/bank-lines/${line.id}`,
+        { method: "DELETE" },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error((data as Partial<ReconErrorBody>).error || "Could not remove this row. Try again.");
+      } else {
+        const n = (data as RemoveLineResponse).unmatchedCount;
+        toast.success(
+          n > 0
+            ? `Row removed. ${n} ledger ${n === 1 ? "entry is" : "entries are"} unmatched again.`
+            : "Row removed.",
+        );
+      }
+    } catch {
+      toast.error("Could not remove this row. Try again.");
+    }
+    router.refresh();
   }
 
   /** `outside`: the out-of-period section — status says where the copy lives,
@@ -193,7 +251,7 @@ export default function ReconciliationMatchingGrid({
     const colSpan = canAct ? 6 : 5;
     return (
       <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-gray-50">
               <tr>
@@ -230,8 +288,13 @@ export default function ReconciliationMatchingGrid({
                       <td className="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">
                         {formatCalendarDate(line.postingDate)}
                       </td>
-                      <td className="px-4 py-3 text-sm text-gray-700 max-w-[20rem] truncate">
-                        {line.description}
+                      <td className="px-4 py-3 text-sm text-gray-700 max-w-[20rem]">
+                        <div className="truncate">{line.description}</div>
+                        {mismatchLineIds.includes(line.id) && (
+                          <p className="mt-1 min-w-[12rem] text-xs font-medium text-red-600">
+                            Entries no longer add up to this row; unmatch and match again
+                          </p>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-sm text-gray-700 tabular-nums whitespace-nowrap">
                         {line.checkOrSlipNumber ?? "—"}
@@ -257,6 +320,11 @@ export default function ReconciliationMatchingGrid({
                             Unmatched
                           </span>
                         )}
+                        {line.notInLatest && (
+                          <span className="ml-2">
+                            <Badge tone="amber">Not in the latest download</Badge>
+                          </span>
+                        )}
                       </td>
                       {canAct && (
                         <td className="px-4 py-3 text-right whitespace-nowrap space-x-3">
@@ -278,6 +346,21 @@ export default function ReconciliationMatchingGrid({
                               </button>
                             </>
                           )}
+                          {canRemove &&
+                            isRemovableLine({
+                              notInLatest: line.notInLatest,
+                              inStatementPeriod: line.inStatementPeriod,
+                              matched,
+                            }) && (
+                              <button
+                                type="button"
+                                onClick={() => setRemoveTarget(line)}
+                                aria-label={`Remove the ${monthDayLabel(line.postingDate)} row for ${formatBankDollars(line.amountCents)}`}
+                                className="min-h-[44px] min-w-[44px] text-sm font-semibold text-gray-600 hover:text-red-600 transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded px-1"
+                              >
+                                Remove
+                              </button>
+                            )}
                         </td>
                       )}
                     </tr>
@@ -343,7 +426,7 @@ export default function ReconciliationMatchingGrid({
         </h2>
         {inPeriod.length === 0 ? (
           <div className="bg-gray-50 rounded-2xl p-10 text-center text-gray-500">
-            No bank lines yet — upload a statement above to get started.
+            {canAct ? "No bank rows yet. Upload your first download above." : "No bank rows yet."}
           </div>
         ) : (
           renderTable(inPeriod)
@@ -365,11 +448,11 @@ export default function ReconciliationMatchingGrid({
           {showOutOfPeriod && (
             <div className="mt-3">
               <div className="mb-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
-                Your bank file included rows from other months. They aren&rsquo;t part of this
-                statement, don&rsquo;t count toward its tie-out, and can&rsquo;t be matched here.
-                Each row shows where it belongs. A row marked &ldquo;Not in any reconciled
-                month&rdquo; never appeared in its own month&rsquo;s bank file (often a late,
-                back-dated bank posting): check it against that month&rsquo;s bank statement.
+                Your bank files include rows from other months. They aren&rsquo;t part of this
+                statement, don&rsquo;t count toward its totals, and can&rsquo;t be matched here.
+                Each row shows where it belongs. &ldquo;Not in any reconciled month&rdquo; means
+                the month it is dated in is already closed (often a late, back-dated bank
+                posting): check it against that month&rsquo;s bank statement.
               </div>
               {renderTable(outOfPeriod, true)}
             </div>
@@ -433,6 +516,24 @@ export default function ReconciliationMatchingGrid({
         confirmLabel="Unmatch"
         destructive
         onConfirm={handleUnmatch}
+      />
+
+      <ConfirmDialog
+        open={Boolean(removeTarget)}
+        onOpenChange={(o) => !o && setRemoveTarget(null)}
+        title="Remove this bank row?"
+        description={
+          removeTarget
+            ? removeRowDescription({
+                postingDate: removeTarget.postingDate,
+                amountCents: removeTarget.amountCents,
+                matchCount: removeTarget.matchedTransactionIds.length,
+              })
+            : ""
+        }
+        confirmLabel="Remove row"
+        destructive
+        onConfirm={handleRemove}
       />
     </div>
   );

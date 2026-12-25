@@ -3,39 +3,43 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
-import type { TieOutResult } from "@/lib/reconciliation";
-
-function formatDollars(cents: number): string {
-  const sign = cents < 0 ? "-" : "";
-  return `${sign}$${(Math.abs(cents) / 100).toFixed(2)}`;
-}
+import {
+  formatBankDollars,
+  type CloseBlocker,
+  type TieOutResult,
+} from "@/lib/reconciliation";
+import { closeBlockerMessage } from "@/lib/reconciliation-close";
 
 interface ReconciliationTieOutSummaryProps {
   sessionId: string;
   tieOut: TieOutResult;
   isOpen: boolean;
   canRecord: boolean;
+  /** Every reason Close is unavailable (closeBlockers()); empty = can close. */
+  blockers: CloseBlocker[];
+}
+
+/** A balance that is not entered yet is never shown as money. */
+function balanceText(cents: number | null): string {
+  return cents === null ? "Not entered" : formatBankDollars(cents);
 }
 
 /**
- * Running tie-out delta (opening + cleared vs. closing) and the Close
- * button. HARD gate, no override — Close is disabled client-side until
- * balanced && every in-period line is matched, and the server re-checks the
- * exact same condition (2026-07-21 user decision: no discrepancy-note
- * escape hatch). A raced close (e.g. a line unmatched in another tab after
- * this page loaded) surfaces the server's own error/delta, never a generic
- * failure.
+ * Running tie-out delta (opening + cleared vs. closing) and the Close button.
+ * HARD gate, no override: Close is disabled while closeBlockers() returns
+ * anything, each reason is listed, and the server evaluates the same list.
  */
 export default function ReconciliationTieOutSummary({
   sessionId,
   tieOut,
   isOpen,
   canRecord,
+  blockers,
 }: ReconciliationTieOutSummaryProps) {
   const router = useRouter();
   const [closing, setClosing] = useState(false);
 
-  const canClose = tieOut.balanced && tieOut.unmatchedInPeriodCount === 0;
+  const canClose = blockers.length === 0;
 
   async function handleClose() {
     setClosing(true);
@@ -47,15 +51,7 @@ export default function ReconciliationTieOutSummary({
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
-        if (typeof data.deltaCents === "number") {
-          toast.error(
-            `Does not balance — off by ${formatDollars(Math.abs(data.deltaCents))}. Resolve the outstanding lines below before closing.`,
-          );
-        } else if (Array.isArray(data.unmatchedBankLineIds)) {
-          toast.error(data.error ?? "Some bank lines are still unmatched.");
-        } else {
-          toast.error(data.error ?? "Failed to close session.");
-        }
+        toast.error(data.error ?? "Failed to close session.");
         router.refresh();
         return;
       }
@@ -78,34 +74,44 @@ export default function ReconciliationTieOutSummary({
         <div>
           <p className="text-xs uppercase tracking-wider text-gray-400 mb-1">Opening</p>
           <p className="text-lg font-semibold text-gray-900 tabular-nums">
-            {formatDollars(tieOut.openingBalanceCents)}
+            {balanceText(tieOut.openingBalanceCents)}
           </p>
         </div>
         <div>
           <p className="text-xs uppercase tracking-wider text-gray-400 mb-1">Cleared activity</p>
           <p className="text-lg font-semibold text-gray-900 tabular-nums">
-            {formatDollars(tieOut.matchedTotalCents)}
+            {formatBankDollars(tieOut.matchedTotalCents)}
           </p>
         </div>
         <div>
           <p className="text-xs uppercase tracking-wider text-gray-400 mb-1">Statement closing</p>
           <p className="text-lg font-semibold text-gray-900 tabular-nums">
-            {formatDollars(tieOut.closingBalanceCents)}
+            {balanceText(tieOut.closingBalanceCents)}
           </p>
         </div>
         <div>
           <p className="text-xs uppercase tracking-wider text-gray-400 mb-1">Delta</p>
           <p
             className={`text-lg font-semibold tabular-nums ${
-              tieOut.balanced ? "text-green-700" : "text-amber-700"
+              tieOut.deltaCents === null
+                ? "text-gray-500"
+                : tieOut.balanced
+                  ? "text-green-700"
+                  : "text-amber-700"
             }`}
           >
-            {formatDollars(tieOut.deltaCents)}
+            {tieOut.deltaCents === null ? "—" : formatBankDollars(tieOut.deltaCents)}
           </p>
         </div>
       </div>
 
-      {tieOut.balanced ? (
+      {tieOut.deltaCents === null ? (
+        <p className="text-sm text-gray-600 font-medium mb-4">
+          {tieOut.closingBalanceCents === null
+            ? "Enter the closing balance when the statement arrives."
+            : "Enter the opening balance to check the totals."}
+        </p>
+      ) : tieOut.balanced ? (
         <p className="text-sm text-green-700 font-medium mb-4">
           Balanced
           {tieOut.unmatchedInPeriodCount > 0
@@ -119,15 +125,26 @@ export default function ReconciliationTieOutSummary({
       )}
 
       {isOpen && canRecord && (
-        <button
-          type="button"
-          onClick={handleClose}
-          disabled={!canClose || closing}
-          title={canClose ? undefined : "Balance the session and match every in-period bank line before closing"}
-          className="bg-lions-blue text-white px-6 py-3 rounded-lg font-semibold hover:bg-lions-blue-dark transition disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-lions-blue min-h-[44px]"
-        >
-          {closing ? "Closing…" : "Close session"}
-        </button>
+        <>
+          {!canClose && (
+            <div className="mb-3 text-sm text-gray-700">
+              <p className="font-semibold">Before you can close:</p>
+              <ul className="mt-1 list-disc pl-5 space-y-1">
+                {blockers.map((b) => (
+                  <li key={b.code}>{closeBlockerMessage(b)}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={handleClose}
+            disabled={!canClose || closing}
+            className="bg-lions-blue text-white px-6 py-3 rounded-lg font-semibold hover:bg-lions-blue-dark transition disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-lions-blue min-h-[44px]"
+          >
+            {closing ? "Closing…" : "Close session"}
+          </button>
+        </>
       )}
     </div>
   );

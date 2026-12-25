@@ -28,6 +28,35 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ---
 
+## DECISION-135: A reconciliation session stays open all month, takes repeated additive uploads, and closes on one locked, shared list of conditions
+
+**Status:** Resolved (2026-12-25; promoted at Phase 6 after each sentence was re-read against the code and QA's Phase 5 results; items 2 to 5 and the residuals amended at that re-read). Amends DECISION-036 (one upload per session).
+**Date:** 2026-12-25
+**Design:** `docs/work-log/2026-12-25-month-long-reconciliation.md` (Phases 1 to 3).
+
+**Decision:**
+1. Opening and closing balances may be blank while a session is open. Blank is stored as NULL, never 0, with no sentinel and no CHECK. Rolling back past this release requires every balance filled.
+2. An upload never deletes, re-inserts or rewrites a bank row: it adds rows and sets or clears `not_in_latest`, judged only for in-period rows dated within the file's own date range. Rows are compared by identity counts (date, description, amount, check number); a new row takes the lowest unused occurrence index, and the insert has no conflict-ignore clause. A file whose latest date is earlier than the latest in-period row already loaded adds its new rows but changes no flags, keeps the stored bank balance, and does not update `uploadedAt`, `csvFilename` or `csvRowCount`, so it never counts as the upload made after the period ended.
+3. Pending rows (the unbroken run of blank-Balance rows at the newest end of the file) are not stored; if no row in the file has a balance, none is treated as pending. A file whose name carries other account digits, or whose date range holds stored in-period rows none of which it contains, needs confirmation.
+4. A single row leaves a session only by an explicit, audited Remove, on an open session: any flagged row, or any unmatched in-period row. Discarding a session still removes all its rows.
+5. Every write to an existing session locks the session row first; where it also locks `ledger_transactions` rows it takes them next, in ascending id, before writing bank lines and matches, and it re-checks status on the locked row. Ledger edit routes never lock a session. Postgres 40P01 maps to "try again" in these writes, except Discard.
+6. Close requires both balances, an upload dated (Eastern) after the period end, every in-period row matched with entries that still sum to it, every matched entry posted on the session's account, and a zero tie-out. One pure list (`closeBlockers()`) serves the page, the detail GET and the close write. No override.
+7. Match integrity is checked at Close, not enforced on the ledger edit routes (B-242).
+8. A removed row, and a change to an already-entered balance, write an audit note without descriptions.
+
+**Rationale:** The treasurer wants to work through the month. Flag-and-remove keeps row ids and matches stable, which the later suggested-match work depends on, at the cost of one manual step when the bank rewords a row (B-241). Refusing edits at the ledger routes would add a new lock class there; re-checking at Close keeps the rule in the reconciliation.
+
+**Accepted residuals (QA, 2026-12-25, development database):**
+- Measured: an amount edit sent at the same moment as Close left a closed month whose reconciled entry did not equal its bank row, 6 of 20 runs (B-242; the split route is unmeasured). Item 6 therefore does not hold against a concurrent ledger edit.
+- Measured: re-uploading the same mid-month file after month end satisfies item 6's upload date when its latest date is not earlier than what is loaded.
+- Measured: reopening an earlier month while closing a later one succeeded on both sides in 10 of 10 runs (B-245).
+- Measured: a month-end download whose newest row the bank re-dated earlier is judged older, so the stale row is not flagged and Close still asks for an upload; unmatch, Remove and upload again clears it (B-247).
+- Unmeasured: transfer-pair delete or `PATCH ?both` deadlocking with Close or Reopen (B-246; one unexplained 409 in 10 runs); whether Chase ever sends the club a file with no balance on any row, whose pending rows would be stored (LC8, after the first live month).
+
+**Impact:** Migration 0119 (two balances nullable, `bank_balance_cents`, `bank_balance_date`, `not_in_latest`); new `reconciliation-upload.ts`, `reconciliation-close.ts`, `reconciliation-writes.ts`; new `PATCH sessions/[id]` and `DELETE sessions/[id]/bank-lines/[lineId]`. No new permission or dependency. Backlog B-241 to B-247.
+
+---
+
 ## DECISION-134: The session follows the database, and member data needs a linked member
 
 **Status:** Resolved
@@ -4405,7 +4434,7 @@ comparison in the Phase 2 section of
 
 ## DECISION-036: Bank Reconciliation Sessions (inc2) — three new tables, `reconciledSessionId` provenance pointer (not a parallel status), many-to-one-ready match links, hard immutability lock on cleared rows, overlap-hard/gap-soft period validation, reopen-ordering rule, deposit-slip-vs-check-number split
 
-**Status:** Resolved (item 4 narrowed by DECISION-099 — a strictly-allowlisted `donorId`-only carve-out on the PATCH route; items 1, 2, 3, and 5–10 below are unaffected and still stand)
+**Status:** Resolved (item 4 narrowed by DECISION-099 — a strictly-allowlisted `donorId`-only carve-out on the PATCH route; items 1, 2, 3, and 5–10 below are unaffected and still stand) (one upload per session amended by DECISION-135)
 **Date:** 2026-07-21
 
 **Decision:**

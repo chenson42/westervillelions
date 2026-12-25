@@ -33,14 +33,14 @@ export default function ReconciliationSection() {
 
       <ol className="mt-4 space-y-3 text-sm text-gray-700 list-decimal pl-5">
         <li>
-          <span className="font-semibold">Open a session</span> — pick a bank account (cash
-          accounts like Petty Cash have no bank statement, so they&rsquo;re not offered here),
-          the statement period&rsquo;s start/end dates, and the statement&rsquo;s opening and
-          closing balances.
+          <span className="font-semibold">Start the month.</span> Pick the bank account and month.
+          You can leave both balances blank until the statement arrives. Cash accounts like Petty
+          Cash have no bank statement, so they&rsquo;re not offered here.
         </li>
         <li>
-          <span className="font-semibold">Upload the bank statement</span> — a CSV export for
-          that period, once per session.
+          <span className="font-semibold">Upload, as often as you like.</span> Download the
+          account&rsquo;s activity from Chase and upload it. Only new rows are added, and matches
+          you have made stay. Pending items are not loaded until the bank posts them.
         </li>
         <li>
           <span className="font-semibold">Match</span> — for each bank-statement line, select one
@@ -57,13 +57,21 @@ export default function ReconciliationSection() {
           line is matched once, as a complete set.
         </li>
         <li>
-          <span className="font-semibold">Tie out</span> — a running summary compares opening
-          balance + cleared transactions against the statement&rsquo;s closing balance.
+          <span className="font-semibold">Rows the bank changed.</span> If a row is marked Not in
+          the latest download, the bank has usually reworded or re-dated it and the new version is
+          in the list. Use Remove on the old row, then match your entry to the new one. Removing a
+          row never changes your ledger.
         </li>
         <li>
-          <span className="font-semibold">Close</span> — the Close button only becomes available
-          once the session balances to the penny and every in-period bank line has been matched.
-          This is a hard gate with no override.
+          <span className="font-semibold">Check as you go.</span> The page says whether the rows
+          agree with the bank&rsquo;s own running balance. A difference means the opening
+          balance is wrong, or a row is missing or listed twice.
+        </li>
+        <li>
+          <span className="font-semibold">Close when the statement arrives.</span> Upload a
+          download made after the month ended, enter the statement&rsquo;s balances and close.
+          Close needs both balances, every row matched, and totals that agree to the penny. There
+          is no override.
         </li>
         <li>
           <span className="font-semibold">Reopen</span> — a closed session can be reopened if
@@ -89,11 +97,12 @@ export default function ReconciliationSection() {
         A bank export usually covers more than one month. Rows dated outside the statement period
         are kept in a collapsed section at the bottom of the page. They are not part of this
         statement, can&rsquo;t be matched or turned into a transaction here, and each one says where
-        it belongs: <span className="font-semibold">Reconciled in</span> a month (already done),{" "}
-        <span className="font-semibold">Unmatched in</span> a month (finish it there), or{" "}
-        <span className="font-semibold">Not in any reconciled month</span> (it never appeared in its
-        own month&rsquo;s file, often a late, back-dated bank posting; check it against that
-        month&rsquo;s bank statement).
+        it belongs: <span className="font-semibold">Matched in</span> a month (nothing to do here),{" "}
+        <span className="font-semibold">Unmatched in</span> a month (finish it there),{" "}
+        <span className="font-semibold">Belongs to</span> a month (that month is still open or not
+        started), or <span className="font-semibold">Not in any reconciled month</span> (its month
+        is already closed and never had it, often a late, back-dated bank posting; check it against
+        that month&rsquo;s bank statement).
       </p>
 
       <h3 className="mt-5 text-sm font-semibold text-gray-900 uppercase tracking-wide">

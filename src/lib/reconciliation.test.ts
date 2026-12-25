@@ -10,6 +10,13 @@ import {
   computeSelectionSummary,
   type ChaseCsvColumnIndex,
   classifyOutOfPeriodLines,
+  parseBalanceInput,
+  formatBankDollars,
+  defaultSessionPeriod,
+  openingSuggestion,
+  loadedThroughDate,
+  checkBankBalance,
+  isRemovableLine,
 } from "./reconciliation";
 
 // Full, correctly-ordered Chase header, used as the base fixture for
@@ -334,6 +341,7 @@ describe("computeSelectionSummary", () => {
 });
 
 describe("classifyOutOfPeriodLines (2026-12-03)", () => {
+  const CLOSED = [{ start: "2026-09-01", end: "2026-09-30" }];
   const line = (id: string, over: Partial<{ postingDate: string; description: string; amountCents: number; checkOrSlipNumber: string | null }> = {}) => ({
     id,
     postingDate: "2026-09-21",
@@ -350,20 +358,20 @@ describe("classifyOutOfPeriodLines (2026-12-03)", () => {
   });
 
   it("a matched in-period copy elsewhere is reconciled in that month", () => {
-    const r = classifyOutOfPeriodLines([line("a")], [copy("x", true)]);
+    const r = classifyOutOfPeriodLines([line("a")], [copy("x", true)], CLOSED);
     expect(r.get("a")).toEqual({ kind: "reconciled", periodStart: "2026-09-01", sessionId: "s-2026-09-01" });
   });
 
   it("an unmatched copy elsewhere is unmatched_elsewhere", () => {
-    expect(classifyOutOfPeriodLines([line("a")], [copy("x", false)]).get("a")?.kind).toBe("unmatched_elsewhere");
+    expect(classifyOutOfPeriodLines([line("a")], [copy("x", false)], CLOSED).get("a")?.kind).toBe("unmatched_elsewhere");
   });
 
   it("no copy in any period is in_no_period (the late back-dated posting)", () => {
-    expect(classifyOutOfPeriodLines([line("a")], []).get("a")).toEqual({ kind: "in_no_period" });
+    expect(classifyOutOfPeriodLines([line("a")], [], CLOSED).get("a")).toEqual({ kind: "in_no_period" });
   });
 
   it("ignores the occurrence index and description case/spacing at the ends", () => {
-    const r = classifyOutOfPeriodLines([line("a", { description: "  remote online deposit #          1 " })], [copy("x", true)]);
+    const r = classifyOutOfPeriodLines([line("a", { description: "  remote online deposit #          1 " })], [copy("x", true)], CLOSED);
     expect(r.get("a")?.kind).toBe("reconciled");
   });
 
@@ -371,6 +379,7 @@ describe("classifyOutOfPeriodLines (2026-12-03)", () => {
     const r = classifyOutOfPeriodLines(
       [line("a"), line("b"), line("c")],
       [copy("x", false), copy("y", true)],
+      CLOSED,
     );
     expect([r.get("a")?.kind, r.get("b")?.kind, r.get("c")?.kind]).toEqual([
       "reconciled",
@@ -383,7 +392,170 @@ describe("classifyOutOfPeriodLines (2026-12-03)", () => {
     const r = classifyOutOfPeriodLines(
       [line("a"), line("b"), line("c")],
       [copy("x", true, "2026-09-01", { amountCents: 12_001 }), copy("y", true, "2026-09-01", { postingDate: "2026-09-22" }), copy("z", true, "2026-09-01", { checkOrSlipNumber: null })],
+      CLOSED,
     );
     expect([...r.values()].every((s) => s.kind === "in_no_period")).toBe(true);
+  });
+});
+
+describe("classifyOutOfPeriodLines: open or unstarted months (R6, DECISION-135)", () => {
+  const row = (id: string, postingDate: string) => ({
+    id,
+    postingDate,
+    description: "DEPOSIT",
+    amountCents: 500,
+    checkOrSlipNumber: null,
+  });
+  const closed = [{ start: "2001-02-01", end: "2001-02-28" }];
+
+  it("belongs_to its month when no closed period covers the date", () => {
+    const r = classifyOutOfPeriodLines([row("a", "2001-04-17")], [], closed);
+    expect(r.get("a")).toEqual({ kind: "belongs_to", monthStart: "2001-04-01" });
+  });
+
+  it("in_no_period on both boundaries of a closed period", () => {
+    const r = classifyOutOfPeriodLines([row("a", "2001-02-01"), row("b", "2001-02-28")], [], closed);
+    expect([r.get("a")?.kind, r.get("b")?.kind]).toEqual(["in_no_period", "in_no_period"]);
+  });
+
+  it("a copy elsewhere wins over the closed-period test", () => {
+    const r = classifyOutOfPeriodLines(
+      [row("a", "2001-02-10")],
+      [{ ...row("x", "2001-02-10"), sessionId: "s", periodStart: "2001-02-01", matched: false }],
+      closed,
+    );
+    expect(r.get("a")?.kind).toBe("unmatched_elsewhere");
+  });
+});
+
+describe("computeTieOut with blank balances (R1)", () => {
+  it.each([
+    [null, 100],
+    [100, null],
+    [null, null],
+  ])("opening %s / closing %s: no delta, not balanced", (opening, closing) => {
+    const r = computeTieOut({
+      openingBalanceCents: opening,
+      closingBalanceCents: closing,
+      matchedLineAmountsCents: [],
+    });
+    expect(r.deltaCents).toBeNull();
+    expect(r.balanced).toBe(false);
+    expect(r.openingBalanceCents).toBe(opening);
+    expect(r.closingBalanceCents).toBe(closing);
+  });
+
+  it("0.00 is a value, not a blank", () => {
+    const r = computeTieOut({ openingBalanceCents: 0, closingBalanceCents: 0, matchedLineAmountsCents: [] });
+    expect(r.balanced).toBe(true);
+  });
+});
+
+describe("parseBalanceInput and formatBankDollars (R2)", () => {
+  it("blank is null, zero stays zero", () => {
+    expect(parseBalanceInput("")).toEqual({ ok: true, cents: null });
+    expect(parseBalanceInput("   ")).toEqual({ ok: true, cents: null });
+    expect(parseBalanceInput("0")).toEqual({ ok: true, cents: 0 });
+    expect(parseBalanceInput("0.00")).toEqual({ ok: true, cents: 0 });
+  });
+
+  it("reads money text, including a negative and separators", () => {
+    expect(parseBalanceInput("-45.10")).toEqual({ ok: true, cents: -4510 });
+    expect(parseBalanceInput("$1,234.56")).toEqual({ ok: true, cents: 123456 });
+  });
+
+  it("refuses non-numbers, fractions of a cent and values past int4", () => {
+    for (const raw of ["abc", "1.234", "1e3", "21474836.48", "-21474836.49"]) {
+      expect(parseBalanceInput(raw)).toEqual({ ok: false });
+    }
+    expect(parseBalanceInput("21474836.47")).toEqual({ ok: true, cents: 2147483647 });
+  });
+
+  it("formats signed dollars without separators", () => {
+    expect(formatBankDollars(-4500)).toBe("-$45.00");
+    expect(formatBankDollars(108500)).toBe("$1085.00");
+    expect(formatBankDollars(0)).toBe("$0.00");
+  });
+});
+
+describe("defaultSessionPeriod (R3)", () => {
+  it("no session yet: the month before today's", () => {
+    expect(defaultSessionPeriod(null, "2001-03-15")).toEqual({ start: "2001-02-01", end: "2001-02-28" });
+    expect(defaultSessionPeriod(null, "2001-01-15")).toEqual({ start: "2000-12-01", end: "2000-12-31" });
+  });
+
+  it("the month after the latest session, across a year end", () => {
+    expect(defaultSessionPeriod("2000-12-31", "2001-03-15")).toEqual({ start: "2001-01-01", end: "2001-01-31" });
+    expect(defaultSessionPeriod("2001-01-31", "2001-03-15")).toEqual({ start: "2001-02-01", end: "2001-02-28" });
+    expect(defaultSessionPeriod("2004-01-31", "2004-03-15")).toEqual({ start: "2004-02-01", end: "2004-02-29" });
+  });
+
+  it("never later than today's month", () => {
+    expect(defaultSessionPeriod("2001-03-31", "2001-03-15")).toEqual({ start: "2001-03-01", end: "2001-03-31" });
+    expect(defaultSessionPeriod("2001-06-30", "2001-03-15")).toEqual({ start: "2001-03-01", end: "2001-03-31" });
+  });
+});
+
+describe("openingSuggestion (R4)", () => {
+  const feb = { statementPeriodStart: "2001-02-01", statementPeriodEnd: "2001-02-28", closingBalanceCents: 100000 };
+
+  it("takes the adjacent prior month's closing", () => {
+    expect(openingSuggestion([feb], "2001-03-01")).toEqual({ cents: 100000, priorPeriodStart: "2001-02-01" });
+  });
+
+  it("suggests zero when the prior month closed at 0.00", () => {
+    expect(openingSuggestion([{ ...feb, closingBalanceCents: 0 }], "2001-03-01")?.cents).toBe(0);
+  });
+
+  it("nothing across a gap, or when the prior closing is blank", () => {
+    expect(openingSuggestion([feb], "2001-04-01")).toBeNull();
+    expect(openingSuggestion([{ ...feb, closingBalanceCents: null }], "2001-03-01")).toBeNull();
+    expect(openingSuggestion([], "2001-03-01")).toBeNull();
+  });
+});
+
+describe("loadedThroughDate and checkBankBalance (R5)", () => {
+  const lines = [
+    { postingDate: "2001-03-03", amountCents: 10000, inStatementPeriod: true },
+    { postingDate: "2001-03-09", amountCents: -1500, inStatementPeriod: true },
+    { postingDate: "2001-03-12", amountCents: 700, inStatementPeriod: true },
+    { postingDate: "2001-04-02", amountCents: 99, inStatementPeriod: false },
+  ];
+  const base = { openingBalanceCents: 100000, bankBalanceCents: 108500, bankBalanceDate: "2001-03-09", lines };
+
+  it("loaded through ignores other months", () => {
+    expect(loadedThroughDate(lines)).toBe("2001-03-12");
+    expect(loadedThroughDate([])).toBeNull();
+  });
+
+  it("matches, counting only rows up to the bank balance's date", () => {
+    expect(checkBankBalance(base)).toEqual({ state: "matches", date: "2001-03-09", bankCents: 108500 });
+  });
+
+  it("differs by bank minus rows", () => {
+    expect(checkBankBalance({ ...base, bankBalanceCents: 111000 })).toEqual({
+      state: "differs",
+      date: "2001-03-09",
+      bankCents: 111000,
+      differenceCents: 2500,
+    });
+  });
+
+  it("cannot check without an opening or a bank balance", () => {
+    expect(checkBankBalance({ ...base, openingBalanceCents: null })).toEqual({ state: "cannot_check", reason: "no_opening" });
+    expect(checkBankBalance({ ...base, bankBalanceCents: null })).toEqual({ state: "cannot_check", reason: "no_bank_balance" });
+    expect(checkBankBalance({ ...base, bankBalanceDate: null })).toEqual({ state: "cannot_check", reason: "no_bank_balance" });
+  });
+});
+
+describe("isRemovableLine (R7)", () => {
+  it.each([
+    [true, true, true, true],
+    [true, true, false, true],
+    [false, true, false, true],
+    [false, true, true, false],
+    [false, false, false, false],
+  ])("flagged %s, in period %s, matched %s -> %s", (notInLatest, inStatementPeriod, matched, expected) => {
+    expect(isRemovableLine({ notInLatest, inStatementPeriod, matched })).toBe(expected);
   });
 });

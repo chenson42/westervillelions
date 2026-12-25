@@ -27,11 +27,12 @@
  *   bankAccountId: string;
  *   statementPeriodStart: string;   // YYYY-MM-DD
  *   statementPeriodEnd: string;     // YYYY-MM-DD
- *   openingBalanceCents: number;
- *   closingBalanceCents: number;
+ *   openingBalanceCents: number | null;   // null or absent = blank, never 0
+ *   closingBalanceCents: number | null;
  * }
  * Response 201: { id, bankAccountId, statementPeriodStart, statementPeriodEnd,
  *                 openingBalanceCents, closingBalanceCents, status, gapWarning?: string }
+ * 400 `invalid_balance` — a balance that is a string, a fraction or past int4
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -47,21 +48,16 @@ import {
   createReconciliationSession,
 } from "@/lib/reconciliation-queries";
 import { validatePeriodOverlap, computePeriodGapWarning } from "@/lib/reconciliation";
+import { isUuid } from "@/lib/utils";
+import { INVALID_BALANCE_REFUSAL, isBalanceValue } from "./route-shared";
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
-const INT4_MAX = 2_147_483_647;
 const VALID_STATUSES = ["open", "closed"] as const;
 
 function isValidDateString(v: unknown): v is string {
   if (typeof v !== "string" || !DATE_REGEX.test(v)) return false;
   const d = new Date(v + "T00:00:00Z");
   return !isNaN(d.getTime());
-}
-
-function isValidBalance(v: unknown): v is number {
-  return (
-    typeof v === "number" && Number.isInteger(v) && Math.abs(v) <= INT4_MAX
-  );
 }
 
 /** "Jul 1–Jul 31, 2025" — human period label for overlap/gap/reopen error messages. */
@@ -126,12 +122,15 @@ export async function POST(request: NextRequest) {
       bankAccountId,
       statementPeriodStart,
       statementPeriodEnd,
-      openingBalanceCents,
-      closingBalanceCents,
+      openingBalanceCents = null,
+      closingBalanceCents = null,
     } = body ?? {};
 
     if (!bankAccountId || typeof bankAccountId !== "string") {
       return NextResponse.json({ error: "bankAccountId is required" }, { status: 400 });
+    }
+    if (!isUuid(bankAccountId)) {
+      return NextResponse.json({ error: "Bank account not found" }, { status: 404 });
     }
 
     // 1. Account exists and is active
@@ -170,11 +169,8 @@ export async function POST(request: NextRequest) {
         { status: 400 },
       );
     }
-    if (!isValidBalance(openingBalanceCents) || !isValidBalance(closingBalanceCents)) {
-      return NextResponse.json(
-        { error: "openingBalanceCents and closingBalanceCents must be integers" },
-        { status: 400 },
-      );
+    if (!isBalanceValue(openingBalanceCents) || !isBalanceValue(closingBalanceCents)) {
+      return NextResponse.json(INVALID_BALANCE_REFUSAL, { status: 400 });
     }
 
     // 5/6. Overlap (hard block) + gap (soft warning) against every existing

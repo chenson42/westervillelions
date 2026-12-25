@@ -33,6 +33,10 @@ vi.mock("@/lib/db", () => {
           return chain;
         },
         limit: () => Promise.resolve(result),
+        for: (strength: string) => {
+          (call as { lock?: string }).lock = strength;
+          return Promise.resolve(result);
+        },
         then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) =>
           Promise.resolve(result).then(res, rej),
       };
@@ -97,9 +101,12 @@ function deleteCall() {
   return state.calls.find((c) => c.op === "delete")!;
 }
 
-/** Happy-path select queue: lines count, matches count, account name. */
+/** The session lock is discard's first read. */
+const LOCKED = [{ id: SESSION_ID }];
+
+/** Happy-path select queue: session lock, lines count, matches count, account name. */
 function queueHappy(lines = 42, matches = 17) {
-  state.selectResults = [[{ n: lines }], [{ n: matches }], [{ name: "Chase Checking" }]];
+  state.selectResults = [LOCKED, [{ n: lines }], [{ n: matches }], [{ name: "Chase Checking" }]];
   state.deleteResult = [{ ...deletedRow }];
 }
 
@@ -111,14 +118,24 @@ beforeEach(() => {
 });
 
 describe("discardOpenSession", () => {
+  it("D1: the first statement locks the session row FOR UPDATE (DECISION-135)", async () => {
+    queueHappy();
+    await discardOpenSession({ sessionId: SESSION_ID, actorUserId: ACTOR, canManage: false });
+    const first = state.calls[0] as { op: string; lock?: string; where?: unknown };
+    expect(first.op).toBe("select");
+    expect(first.lock).toBe("update");
+    expect(renderWhere(first).params).toEqual([SESSION_ID]);
+    expect(state.calls.filter((c) => "lock" in c)).toHaveLength(1);
+  });
+
   it("Q1: counts are read before the delete; one delete; one audit insert; result carries counts", async () => {
     queueHappy();
     const result = await discardOpenSession({ sessionId: SESSION_ID, actorUserId: ACTOR, canManage: false });
 
     expect(result).toEqual({ outcome: "discarded", sessionId: SESSION_ID, bankLineCount: 42, matchCount: 17 });
     const ops = state.calls.map((c) => c.op);
-    expect(ops.indexOf("delete")).toBeGreaterThan(1); // two count selects first
-    expect(ops.slice(0, 2)).toEqual(["select", "select"]);
+    expect(ops.indexOf("delete")).toBeGreaterThan(2); // lock and two count selects first
+    expect(ops.slice(0, 3)).toEqual(["select", "select", "select"]);
     expect(ops.filter((o) => o === "delete")).toHaveLength(1);
     expect(ops.filter((o) => o === "insert")).toHaveLength(1);
   });
@@ -169,7 +186,7 @@ describe("discardOpenSession", () => {
   });
 
   it("Q3: close-then-discard race -> not_open, no audit, status predicate pinned in the DELETE — regression for hard-deleting a closed session orphaning reconciled_session_id (ON DELETE SET NULL, DECISION-036)", async () => {
-    state.selectResults = [[{ n: 3 }], [{ n: 1 }], [{ status: "closed", reopenedAt: null }]];
+    state.selectResults = [LOCKED, [{ n: 3 }], [{ n: 1 }], [{ status: "closed", reopenedAt: null }]];
     state.deleteResult = [];
     const result = await discardOpenSession({ sessionId: SESSION_ID, actorUserId: ACTOR, canManage: true });
 
@@ -184,7 +201,7 @@ describe("discardOpenSession", () => {
   });
 
   it("Q4: unknown id -> not_found, no audit", async () => {
-    state.selectResults = [[{ n: 0 }], [{ n: 0 }], []];
+    state.selectResults = [LOCKED, [{ n: 0 }], [{ n: 0 }], []];
     state.deleteResult = [];
     const result = await discardOpenSession({ sessionId: SESSION_ID, actorUserId: ACTOR, canManage: false });
     expect(result).toEqual({ outcome: "not_found" });
@@ -202,7 +219,7 @@ describe("discardOpenSession", () => {
     expect(renderWhere(deleteCall()).sql).not.toContain("reopened_at");
 
     state.calls = [];
-    state.selectResults = [[{ n: 1 }], [{ n: 0 }], [{ status: "open", reopenedAt: new Date() }]];
+    state.selectResults = [LOCKED, [{ n: 1 }], [{ n: 0 }], [{ status: "open", reopenedAt: new Date() }]];
     state.deleteResult = [];
     const result = await discardOpenSession({ sessionId: SESSION_ID, actorUserId: ACTOR, canManage: false });
     expect(result).toEqual({ outcome: "requires_manage" });
@@ -213,11 +230,11 @@ describe("discardOpenSession", () => {
     const scenarios: Array<() => void> = [
       () => queueHappy(),
       () => {
-        state.selectResults = [[{ n: 0 }], [{ n: 0 }], [{ status: "closed", reopenedAt: null }]];
+        state.selectResults = [LOCKED, [{ n: 0 }], [{ n: 0 }], [{ status: "closed", reopenedAt: null }]];
         state.deleteResult = [];
       },
       () => {
-        state.selectResults = [[{ n: 0 }], [{ n: 0 }], []];
+        state.selectResults = [LOCKED, [{ n: 0 }], [{ n: 0 }], []];
         state.deleteResult = [];
       },
     ];

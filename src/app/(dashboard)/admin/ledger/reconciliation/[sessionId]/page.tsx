@@ -10,12 +10,23 @@ import {
   getTieOutAssembly,
   getMatchedTransactionsForSession,
   getOutOfPeriodStatuses,
+  getReconciliationSessions,
 } from "@/lib/reconciliation-queries";
-import { computeTieOut } from "@/lib/reconciliation";
+import {
+  checkBankBalance,
+  computeTieOut,
+  loadedThroughDate,
+  openingSuggestion,
+} from "@/lib/reconciliation";
+import { closeBlockers, linesWithEntriesMismatch } from "@/lib/reconciliation-close";
 import { summarizeOutstanding } from "@/lib/reconciliation-outstanding";
 import ReconciliationOutstandingPanel from "@/components/admin/ledger/reconciliation-outstanding-panel";
 import { formatCalendarDate } from "@/lib/format-date";
-import { getFunds, getCategories } from "@/lib/ledger-queries";
+import { getFunds, getCategories, getBankAccounts } from "@/lib/ledger-queries";
+import ReconciliationBankStatus, {
+  monthYearLabel,
+} from "@/components/admin/ledger/reconciliation-bank-status";
+import ReconciliationBalancesForm from "@/components/admin/ledger/reconciliation-balances-form";
 import ReconciliationCsvUpload from "@/components/admin/ledger/reconciliation-csv-upload";
 import ReconciliationTieOutSummary from "@/components/admin/ledger/reconciliation-tie-out-summary";
 import ReconciliationMatchingGrid from "@/components/admin/ledger/reconciliation-matching-grid";
@@ -40,8 +51,8 @@ function formatPeriodLabel(start: string, end: string): string {
 }
 
 /**
- * The reconciliation workbench: upload (if not yet uploaded), the running
- * tie-out summary + close action, and the bank-line matching grid. Data is
+ * The reconciliation workbench: bank status, upload (any open session),
+ * statement balances, tie-out + close action, and the matching grid. Data is
  * fetched directly via the reconciliation-queries.ts helpers (this codebase's
  * existing convention — see /admin/ledger/donors — rather than an internal
  * fetch to this feature's own API routes, which exist for client-side
@@ -74,6 +85,8 @@ export default async function ReconciliationSessionDetailPage({
     categories,
     matchedTransactions,
     outOfPeriodStatuses,
+    accountSessions,
+    bankAccounts,
   ] = await Promise.all([
       getBankLinesForSession(sessionId),
       getCandidateTransactionsForMatching(reconSession.bankAccountId),
@@ -82,6 +95,8 @@ export default async function ReconciliationSessionDetailPage({
       getCategories(reconSession.entityId),
       getMatchedTransactionsForSession(sessionId),
       getOutOfPeriodStatuses(sessionId, reconSession.bankAccountId),
+      getReconciliationSessions({ bankAccountId: reconSession.bankAccountId }),
+      getBankAccounts(reconSession.entityId),
     ]);
 
   const tieOut = computeTieOut({
@@ -100,6 +115,14 @@ export default async function ReconciliationSessionDetailPage({
   });
 
   const isOpen = reconSession.status === "open";
+  // A reopened month needs LEDGER_MANAGE to change balances or remove rows.
+  const reopenedLocked = Boolean(reconSession.reopenedAt) && !canManage;
+  const loadedThrough = loadedThroughDate(bankLines);
+  const accountLast4 =
+    bankAccounts.find((a) => a.id === reconSession.bankAccountId)?.last4 ?? null;
+  const blockers = isOpen
+    ? closeBlockers({ session: reconSession, lines: bankLines, matches: matchedTransactions })
+    : [];
   const periodLabel = formatPeriodLabel(
     reconSession.statementPeriodStart,
     reconSession.statementPeriodEnd,
@@ -148,15 +171,44 @@ export default async function ReconciliationSessionDetailPage({
         </div>
       </div>
 
-      {isOpen && canRecord && !reconSession.uploadedAt && (
-        <ReconciliationCsvUpload sessionId={sessionId} />
+      <ReconciliationBankStatus
+        uploadedAt={reconSession.uploadedAt}
+        loadedThrough={loadedThrough}
+        isOpen={isOpen}
+        canRecord={canRecord}
+        check={checkBankBalance({
+          openingBalanceCents: reconSession.openingBalanceCents,
+          bankBalanceCents: reconSession.bankBalanceCents,
+          bankBalanceDate: reconSession.bankBalanceDate,
+          lines: bankLines,
+        })}
+      />
+
+      {isOpen && canRecord && (
+        <ReconciliationCsvUpload
+          sessionId={sessionId}
+          accountName={reconSession.bankAccountName}
+          accountLast4={accountLast4}
+          periodLabel={monthYearLabel(reconSession.statementPeriodStart)}
+        />
       )}
+
+      <ReconciliationBalancesForm
+        sessionId={sessionId}
+        openingBalanceCents={reconSession.openingBalanceCents}
+        closingBalanceCents={reconSession.closingBalanceCents}
+        suggestion={openingSuggestion(accountSessions, reconSession.statementPeriodStart)}
+        isOpen={isOpen}
+        canRecord={canRecord}
+        locked={reopenedLocked}
+      />
 
       <ReconciliationTieOutSummary
         sessionId={sessionId}
         tieOut={tieOut}
         isOpen={isOpen}
         canRecord={canRecord}
+        blockers={blockers}
       />
 
       <ReconciliationMatchingGrid
@@ -170,12 +222,17 @@ export default async function ReconciliationSessionDetailPage({
         canRecord={canRecord}
         bankAccountId={reconSession.bankAccountId}
         outOfPeriodStatuses={outOfPeriodStatuses}
+        canRemove={isOpen && canRecord && !reopenedLocked}
+        mismatchLineIds={isOpen ? linesWithEntriesMismatch(bankLines, matchedTransactions) : []}
       />
 
       <ReconciliationOutstandingPanel
         summary={outstanding}
         closingBalanceCents={reconSession.closingBalanceCents}
         periodEndLabel={formatCalendarDate(reconSession.statementPeriodEnd, "long")}
+        loadedThroughLabel={
+          isOpen && loadedThrough ? formatCalendarDate(loadedThrough, "long") : null
+        }
       />
     </div>
   );

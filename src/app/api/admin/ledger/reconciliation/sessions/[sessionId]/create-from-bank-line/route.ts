@@ -44,6 +44,10 @@
  * }
  * Response 201: { transactionId, matchId }
  *
+ * The session, line and "already matched" reads here are early answers; the
+ * authority is createFromBankLine(), which repeats them under the session lock
+ * (DECISION-135), so two requests for one row make one transaction.
+ *
  * Double-booking guard (B-108 / DECISION-114): for flow='expense', when the
  * advisory finder returns a candidate (a paid reimbursement of the same amount
  * that may already record this payment), the response is 409
@@ -55,10 +59,10 @@
  *
  * Errors:
  *   400 — validation failure (flow, fund/category mismatch, party required,
- *         non-boolean acknowledgeDuplicate, etc.)
- *   404 — session, bank line, fund, or category not found
- *   409 — session not open, bank line already matched, possible_duplicate, or
- *         `out_of_period` (the line is a copy another month's session owns;
+ *         non-boolean acknowledgeDuplicate, zero-amount line, etc.)
+ *   404 — session, `line_not_found`, fund, or category not found
+ *   409 — `session_not_open`, `already_matched`, `try_again`,
+ *         possible_duplicate, or `out_of_period` (the line is a copy another month's session owns;
  *         creating from it would enter the same money twice — 2026-12-03)
  */
 
@@ -66,10 +70,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import {
-  ledgerTransactions,
   ledgerFunds,
   ledgerCategories,
-  ledgerReconciliationMatches,
 } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { hasFeature } from "@/lib/permissions-server";
@@ -86,7 +88,13 @@ import {
   getBankLineById,
   getMatchForBankLine,
 } from "@/lib/reconciliation-queries";
-import { OUT_OF_PERIOD_REFUSAL } from "@/lib/reconciliation";
+import {
+  ALREADY_MATCHED_REFUSAL,
+  LINE_NOT_FOUND_REFUSAL,
+  OUT_OF_PERIOD_REFUSAL,
+} from "@/lib/reconciliation";
+import { createFromBankLine } from "@/lib/reconciliation-writes";
+import { sessionRefusal } from "../../route-shared";
 
 const VALID_FLOWS = ["income", "expense"] as const;
 const VALID_METHODS = ["check", "cash", "zeffy", "debit_card", "bill_pay", "other"] as const;
@@ -157,6 +165,7 @@ export async function POST(
     }
 
     const { sessionId } = await params;
+    if (!isUuid(sessionId)) return sessionRefusal("not_found");
     const body = await request.json();
     const {
       bankLineId,
@@ -172,33 +181,25 @@ export async function POST(
 
     // Session must be open
     const reconSession = await getReconciliationSessionById(sessionId);
-    if (!reconSession) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
-    if (reconSession.status !== "open") {
-      return NextResponse.json(
-        { error: "Reopen this session before adding a transaction" },
-        { status: 409 },
-      );
-    }
+    if (!reconSession) return sessionRefusal("not_found");
+    if (reconSession.status !== "open") return sessionRefusal("not_open");
 
     // Bank line belongs to this session and has no existing match
     if (!bankLineId || typeof bankLineId !== "string") {
       return NextResponse.json({ error: "bankLineId is required" }, { status: 400 });
     }
+    if (!isUuid(bankLineId)) {
+      return NextResponse.json(LINE_NOT_FOUND_REFUSAL, { status: 404 });
+    }
     const bankLine = await getBankLineById(sessionId, bankLineId);
     if (!bankLine) {
-      return NextResponse.json({ error: "Bank line not found" }, { status: 404 });
+      return NextResponse.json(LINE_NOT_FOUND_REFUSAL, { status: 404 });
     }
     if (!bankLine.inStatementPeriod) {
       return NextResponse.json(OUT_OF_PERIOD_REFUSAL, { status: 409 });
     }
-    const existingMatch = await getMatchForBankLine(bankLineId);
-    if (existingMatch) {
-      return NextResponse.json(
-        { error: "This bank line is already matched — unmatch it first" },
-        { status: 409 },
-      );
+    if (await getMatchForBankLine(bankLineId)) {
+      return NextResponse.json(ALREADY_MATCHED_REFUSAL, { status: 409 });
     }
 
     // Flow
@@ -289,15 +290,6 @@ export async function POST(
 
     const cleanMemo = memo && typeof memo === "string" ? memo.trim() || null : null;
 
-    // Amount + date are server-derived from the bank line — never client input
-    const amountCents = Math.abs(bankLine.amountCents);
-    if (amountCents <= 0) {
-      return NextResponse.json(
-        { error: "Cannot create a transaction from a zero-amount bank line" },
-        { status: 400 },
-      );
-    }
-
     // acknowledgeDuplicate: a strict boolean when present (a string "true" is not consent)
     if (acknowledgeDuplicate !== undefined && typeof acknowledgeDuplicate !== "boolean") {
       return NextResponse.json(
@@ -326,41 +318,49 @@ export async function POST(
       }
     }
 
-    // Atomic: insert transaction + match row together
-    const result = await db.transaction(async (tx) => {
-      const [txn] = await tx
-        .insert(ledgerTransactions)
-        .values({
-          entityId: reconSession.entityId,
-          fundId,
-          bankAccountId: reconSession.bankAccountId,
-          txnDate: bankLine.postingDate,
-          flow,
-          categoryId: categoryId ?? null,
-          amountCents,
-          party: cleanParty,
-          memo: cleanMemo,
-          paymentMethod: paymentMethod ?? null,
-          checkNumber: checkNumberResult.value,
-          status: "posted",
-          recordedByUserId: authSession.user.id,
-        })
-        .returning({ id: ledgerTransactions.id });
-
-      const [match] = await tx
-        .insert(ledgerReconciliationMatches)
-        .values({
-          sessionId,
-          bankLineId,
-          transactionId: txn.id,
-          createdByUserId: authSession.user.id,
-        })
-        .returning({ id: ledgerReconciliationMatches.id });
-
-      return { transactionId: txn.id, matchId: match.id };
+    // Amount, date, account and entity are derived from the locked line and
+    // session inside the write — never client input.
+    const result = await createFromBankLine({
+      sessionId,
+      bankLineId,
+      actorUserId: authSession.user.id,
+      values: {
+        fundId,
+        categoryId: categoryId ?? null,
+        party: cleanParty,
+        memo: cleanMemo,
+        flow,
+        paymentMethod: (paymentMethod as string | null | undefined) ?? null,
+        checkNumber: checkNumberResult.value,
+      },
     });
 
-    return NextResponse.json(result, { status: 201 });
+    switch (result.outcome) {
+      case "created":
+        return NextResponse.json(
+          { transactionId: result.transactionId, matchId: result.matchId },
+          { status: 201 },
+        );
+      case "line_not_found":
+        return NextResponse.json(LINE_NOT_FOUND_REFUSAL, { status: 404 });
+      case "out_of_period":
+        return NextResponse.json(OUT_OF_PERIOD_REFUSAL, { status: 409 });
+      case "already_matched":
+        return NextResponse.json(ALREADY_MATCHED_REFUSAL, { status: 409 });
+      case "zero_amount":
+        return NextResponse.json(
+          { error: "Cannot create a transaction from a zero-amount bank line" },
+          { status: 400 },
+        );
+      case "not_found":
+      case "not_open":
+      case "try_again":
+        return sessionRefusal(result.outcome);
+      default: {
+        const _exhaustive: never = result;
+        return _exhaustive;
+      }
+    }
   } catch (error) {
     console.error("Error creating transaction from bank line:", error);
     return NextResponse.json(

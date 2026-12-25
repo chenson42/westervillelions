@@ -8,14 +8,13 @@
  * §4) — reconciliation is a distinct feature surface built on top of the
  * existing ledger_transactions table, not a rework of it.
  *
- * Session CRUD, bank-line insert/list, match insert/delete, the
+ * Session CRUD, bank-line and match reads, the
  * candidate-transaction query, and tie-out assembly for the session detail
  * page all live here. Multi-table ATOMIC writes (session close, reopen,
  * create-transaction-from-bank-line) are NOT implemented in this file —
- * consistent with this codebase's existing convention (see
- * src/app/api/admin/ledger/transactions/[id]/route.ts's inline
- * `db.transaction(async (tx) => { ... })` blocks), those are written directly
- * in the route handlers by api-developer, composing the read helpers below.
+ * every reconciliation write takes the session lock and lives in
+ * reconciliation-writes.ts (DECISION-135), composing the read helpers below
+ * with its own transaction handle. discardOpenSession is the one exception.
  *
  * Key invariants carried over from ledger-queries.ts:
  *   - All parameterized via Drizzle — no string interpolation.
@@ -33,12 +32,14 @@ import {
   ledgerTransactions,
   ledgerAuditLog,
   type LedgerReconciliationSession,
-  type NewLedgerBankLine,
   type LedgerBankLine,
   type LedgerReconciliationMatch,
 } from "@/lib/db/schema";
 import { eq, and, isNull, inArray, desc, asc, sql } from "drizzle-orm";
 import type { ExistingSessionPeriod, OutOfPeriodStatus } from "@/lib/reconciliation";
+
+/** `db` or a transaction handle. Reads inside a locked write MUST pass `tx`. */
+type ReadExecutor = Pick<typeof db, "select">;
 import { classifyOutOfPeriodLines } from "@/lib/reconciliation";
 
 // ---------------------------------------------------------------------------
@@ -52,12 +53,14 @@ export type ReconciliationSessionListRow = {
   entitySlug: string;
   statementPeriodStart: string;
   statementPeriodEnd: string;
-  openingBalanceCents: number;
-  closingBalanceCents: number;
+  openingBalanceCents: number | null;
+  closingBalanceCents: number | null;
   status: string;
   uploadedAt: Date | null;
   csvRowCount: number | null;
   closedAt: Date | null;
+  /** Latest in-period posting date held, or null. */
+  loadedThrough: string | null;
 };
 
 /**
@@ -105,7 +108,28 @@ export async function getReconciliationSessions(opts?: {
     .where(conditions.length > 0 ? and(...conditions) : undefined)
     .orderBy(desc(ledgerReconciliationSessions.statementPeriodEnd));
 
-  return rows;
+  if (rows.length === 0) return [];
+
+  // One grouped query for every listed session (no N+1).
+  const loaded = await db
+    .select({
+      sessionId: ledgerBankLines.sessionId,
+      loadedThrough: sql<string | null>`max(${ledgerBankLines.postingDate})`,
+    })
+    .from(ledgerBankLines)
+    .where(
+      and(
+        inArray(
+          ledgerBankLines.sessionId,
+          rows.map((r) => r.id),
+        ),
+        eq(ledgerBankLines.inStatementPeriod, true),
+      ),
+    )
+    .groupBy(ledgerBankLines.sessionId);
+  const loadedBySession = new Map(loaded.map((r) => [r.sessionId, r.loadedThrough]));
+
+  return rows.map((r) => ({ ...r, loadedThrough: loadedBySession.get(r.id) ?? null }));
 }
 
 // ---------------------------------------------------------------------------
@@ -143,8 +167,8 @@ export type CreateReconciliationSessionInput = {
   bankAccountId: string;
   statementPeriodStart: string;
   statementPeriodEnd: string;
-  openingBalanceCents: number;
-  closingBalanceCents: number;
+  openingBalanceCents: number | null;
+  closingBalanceCents: number | null;
 };
 
 export async function createReconciliationSession(
@@ -198,51 +222,9 @@ export async function getReconciliationSessionById(
   };
 }
 
-/** Marks a session's CSV upload complete — sets uploadedAt/csvFilename/csvRowCount.
- *  One-shot: callers must first confirm `uploadedAt === null` (the upload
- *  route's idempotency gate), this function does not re-check. */
-export async function markSessionUploaded(
-  sessionId: string,
-  info: { uploadedAt: Date; csvFilename: string; csvRowCount: number },
-): Promise<void> {
-  await db
-    .update(ledgerReconciliationSessions)
-    .set({
-      uploadedAt: info.uploadedAt,
-      csvFilename: info.csvFilename,
-      csvRowCount: info.csvRowCount,
-      updatedAt: new Date(),
-    })
-    .where(eq(ledgerReconciliationSessions.id, sessionId));
-}
-
 // ---------------------------------------------------------------------------
 // Bank lines
 // ---------------------------------------------------------------------------
-
-export type NewBankLineRow = Omit<NewLedgerBankLine, "id" | "createdAt">;
-
-/**
- * Bulk-inserts parsed bank lines for a session, `ON CONFLICT (session_id,
- * dedupe_key) DO NOTHING` — defense-in-depth against a literally-duplicated
- * row inside one file (the PRIMARY duplicate-upload defense is the session's
- * one-shot `uploadedAt` gate in the upload route, checked before this is
- * ever called).
- *
- * @returns the number of rows actually inserted (rows silently skipped by
- *          the conflict target are not counted).
- */
-export async function insertBankLines(rows: NewBankLineRow[]): Promise<number> {
-  if (rows.length === 0) return 0;
-
-  const inserted = await db
-    .insert(ledgerBankLines)
-    .values(rows)
-    .onConflictDoNothing({ target: [ledgerBankLines.sessionId, ledgerBankLines.dedupeKey] })
-    .returning({ id: ledgerBankLines.id });
-
-  return inserted.length;
-}
 
 export type BankLineWithMatch = LedgerBankLine & {
   /** Every transactionId matched to this line. Empty = unmatched. Length is
@@ -266,12 +248,16 @@ export type BankLineWithMatch = LedgerBankLine & {
  * batch-matched line's FULL set of matched transaction ids is preserved
  * instead of the last-joined row silently overwriting the rest.
  *
- * Ordered by postingDate ascending (bank-statement order); first-seen order
- * is tracked explicitly rather than relying on Map insertion order surviving
- * a re-sort.
+ * Ordered by postingDate ascending (bank-statement order), then createdAt and
+ * id so rows within a date keep a stable order across repeat uploads;
+ * first-seen order is tracked explicitly rather than relying on Map insertion
+ * order surviving a re-sort.
  */
-export async function getBankLinesForSession(sessionId: string): Promise<BankLineWithMatch[]> {
-  const rows = await db
+export async function getBankLinesForSession(
+  sessionId: string,
+  executor: ReadExecutor = db,
+): Promise<BankLineWithMatch[]> {
+  const rows = await executor
     .select({
       line: ledgerBankLines,
       matchedTransactionId: ledgerReconciliationMatches.transactionId,
@@ -282,7 +268,11 @@ export async function getBankLinesForSession(sessionId: string): Promise<BankLin
       eq(ledgerReconciliationMatches.bankLineId, ledgerBankLines.id),
     )
     .where(eq(ledgerBankLines.sessionId, sessionId))
-    .orderBy(asc(ledgerBankLines.postingDate));
+    .orderBy(
+      asc(ledgerBankLines.postingDate),
+      asc(ledgerBankLines.createdAt),
+      asc(ledgerBankLines.id),
+    );
 
   const idsByLine = new Map<string, string[]>();
   const lineById = new Map<string, LedgerBankLine>();
@@ -382,6 +372,9 @@ export async function getCandidateTransactionsForMatching(
 export type MatchedTransactionRow = CandidateTransactionRow & {
   matchId: string;
   bankLineId: string;
+  /** The entry's current status and account: Close re-checks both. */
+  status: string;
+  bankAccountId: string | null;
 };
 
 /**
@@ -398,8 +391,9 @@ export type MatchedTransactionRow = CandidateTransactionRow & {
  */
 export async function getMatchedTransactionsForSession(
   sessionId: string,
+  executor: ReadExecutor = db,
 ): Promise<MatchedTransactionRow[]> {
-  const rows = await db
+  const rows = await executor
     .select({
       matchId: ledgerReconciliationMatches.id,
       bankLineId: ledgerReconciliationMatches.bankLineId,
@@ -412,6 +406,8 @@ export async function getMatchedTransactionsForSession(
       checkNumber: ledgerTransactions.checkNumber,
       paymentMethod: ledgerTransactions.paymentMethod,
       sweepLegTxnId: ledgerTransactions.sweepLegTxnId,
+      status: ledgerTransactions.status,
+      bankAccountId: ledgerTransactions.bankAccountId,
     })
     .from(ledgerReconciliationMatches)
     .innerJoin(
@@ -472,92 +468,8 @@ export async function listMatchedTransactionIds(
   return new Set(rows.map((r) => r.transactionId));
 }
 
-export type BatchMatchCandidateTransaction = {
-  id: string;
-  status: string;
-  bankAccountId: string | null;
-  reconciled: boolean;
-  flow: string;
-  amountCents: number;
-};
-
-/**
- * Bulk-fetches every submitted transactionId in ONE query (`inArray`, no
- * N+1) — step 6 of the batch `/match` route's server-side validation
- * sequence (DECISION-051). Any id with no matching row is simply absent from
- * the returned array; the route diffs the input ids against the returned
- * ids to build `missingTransactionIds`.
- */
-export async function getTransactionsByIds(
-  transactionIds: string[],
-): Promise<BatchMatchCandidateTransaction[]> {
-  if (transactionIds.length === 0) return [];
-  const rows = await db
-    .select({
-      id: ledgerTransactions.id,
-      status: ledgerTransactions.status,
-      bankAccountId: ledgerTransactions.bankAccountId,
-      reconciled: ledgerTransactions.reconciled,
-      flow: ledgerTransactions.flow,
-      amountCents: ledgerTransactions.amountCents,
-    })
-    .from(ledgerTransactions)
-    .where(inArray(ledgerTransactions.id, transactionIds));
-  return rows;
-}
-
-/**
- * Bulk-checks which of the submitted transactionIds already have a match row
- * (in ANY session) — step 7 of the batch `/match` route's validation
- * sequence. One query (`inArray`, no N+1); the route treats any hit as a
- * whole-batch-rejecting conflict (step 5 already proved the TARGET bank line
- * has zero matches, so a hit here can only mean "matched to a different
- * line").
- */
-export async function getMatchesForTransactionIds(
-  transactionIds: string[],
-): Promise<string[]> {
-  if (transactionIds.length === 0) return [];
-  const rows = await db
-    .select({ transactionId: ledgerReconciliationMatches.transactionId })
-    .from(ledgerReconciliationMatches)
-    .where(inArray(ledgerReconciliationMatches.transactionId, transactionIds));
-  return rows.map((r) => r.transactionId);
-}
-
-export async function getMatchById(
-  sessionId: string,
-  matchId: string,
-): Promise<LedgerReconciliationMatch | null> {
-  const rows = await db
-    .select()
-    .from(ledgerReconciliationMatches)
-    .where(
-      and(
-        eq(ledgerReconciliationMatches.id, matchId),
-        eq(ledgerReconciliationMatches.sessionId, sessionId),
-      ),
-    )
-    .limit(1);
-  return rows[0] ?? null;
-}
-
-export async function insertMatch(input: {
-  sessionId: string;
-  bankLineId: string;
-  transactionId: string;
-  createdByUserId: string;
-}): Promise<LedgerReconciliationMatch> {
-  const [row] = await db.insert(ledgerReconciliationMatches).values(input).returning();
-  return row;
-}
-
-export async function deleteMatch(matchId: string): Promise<void> {
-  await db.delete(ledgerReconciliationMatches).where(eq(ledgerReconciliationMatches.id, matchId));
-}
-
 // ---------------------------------------------------------------------------
-// Tie-out assembly (session detail page + close-route gate)
+// Tie-out assembly (session detail page)
 // ---------------------------------------------------------------------------
 
 export type TieOutAssembly = {
@@ -625,17 +537,6 @@ export async function getTieOutAssembly(sessionId: string): Promise<TieOutAssemb
   return { matchedLineAmountsCents, unmatchedInPeriodBankLineIds };
 }
 
-/** Every transactionId matched anywhere in this session — feeds the close
- *  route's defensive re-check ("every matched transaction is still posted")
- *  and its bulk `reconciled = true` update. */
-export async function getMatchedTransactionIdsForSession(sessionId: string): Promise<string[]> {
-  const rows = await db
-    .select({ transactionId: ledgerReconciliationMatches.transactionId })
-    .from(ledgerReconciliationMatches)
-    .where(eq(ledgerReconciliationMatches.sessionId, sessionId));
-  return rows.map((r) => r.transactionId);
-}
-
 // ---------------------------------------------------------------------------
 // Reopen-ordering rule
 // ---------------------------------------------------------------------------
@@ -654,8 +555,9 @@ export type BlockingSession = {
 export async function getLaterClosedSessionForAccount(
   bankAccountId: string,
   statementPeriodEnd: string,
+  executor: ReadExecutor = db,
 ): Promise<BlockingSession | null> {
-  const rows = await db
+  const rows = await executor
     .select({
       id: ledgerReconciliationSessions.id,
       statementPeriodStart: ledgerReconciliationSessions.statementPeriodStart,
@@ -732,6 +634,10 @@ export type DiscardSessionResult =
  * The `reopened_at IS NULL` clause for non-managers gets the same atomicity
  * for the two-key rule.
  *
+ * The first statement locks the session row (DECISION-135 lock order: session,
+ * then ledger transactions, then bank lines and matches), so the counts in the
+ * audit row cannot change under a concurrent upload or match.
+ *
  * Never writes `ledger_transactions`. Audit row carries counts only, never
  * bank-line descriptions.
  */
@@ -744,6 +650,8 @@ export async function discardOpenSession(input: {
   const S = ledgerReconciliationSessions;
 
   return db.transaction(async (tx) => {
+    await tx.select({ id: S.id }).from(S).where(eq(S.id, sessionId)).for("update");
+
     const [lineRow] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(ledgerBankLines)
@@ -807,7 +715,7 @@ export async function discardOpenSession(input: {
 /**
  * For each out-of-period bank line of a session: is it reconciled in another
  * session, sitting unmatched in another session's period, or in no session's
- * period at all (2026-12-03; see classifyOutOfPeriodLines). Two queries, no
+ * period at all (2026-12-03; see classifyOutOfPeriodLines). Three queries, no
  * N+1. Returned as a plain object so the page can hand it to the client grid.
  */
 export async function getOutOfPeriodStatuses(
@@ -849,5 +757,18 @@ export async function getOutOfPeriodStatuses(
       ),
     );
 
-  return Object.fromEntries(classifyOutOfPeriodLines(outOfPeriod, elsewhere));
+  const closedPeriods = await db
+    .select({
+      start: ledgerReconciliationSessions.statementPeriodStart,
+      end: ledgerReconciliationSessions.statementPeriodEnd,
+    })
+    .from(ledgerReconciliationSessions)
+    .where(
+      and(
+        eq(ledgerReconciliationSessions.bankAccountId, bankAccountId),
+        eq(ledgerReconciliationSessions.status, "closed"),
+      ),
+    );
+
+  return Object.fromEntries(classifyOutOfPeriodLines(outOfPeriod, elsewhere, closedPeriods));
 }

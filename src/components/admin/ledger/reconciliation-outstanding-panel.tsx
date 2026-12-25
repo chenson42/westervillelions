@@ -61,10 +61,13 @@ export default function ReconciliationOutstandingPanel({
   summary,
   closingBalanceCents,
   periodEndLabel,
+  loadedThroughLabel = null,
 }: {
   summary: OutstandingSummary;
-  closingBalanceCents: number;
+  closingBalanceCents: number | null;
   periodEndLabel: string;
+  /** Set on an open session with rows: how far the bank activity goes. */
+  loadedThroughLabel?: string | null;
 }) {
   return (
     <section className="bg-white rounded-2xl shadow-sm overflow-hidden">
@@ -78,6 +81,11 @@ export default function ReconciliationOutstandingPanel({
             cleared. A deposit usually appears on next month&rsquo;s statement; one still here
             after a month may never have been deposited, or may have been recorded twice.
           </p>
+          {loadedThroughLabel && (
+            <p className="mt-1 text-sm text-gray-600">
+              {`Bank activity is loaded through ${loadedThroughLabel}. Entries newer than that will look outstanding.`}
+            </p>
+          )}
         </div>
 
         <ItemList
@@ -93,24 +101,30 @@ export default function ReconciliationOutstandingPanel({
           emptyText="None. Every payment recorded through this date has cleared the bank."
         />
 
-        <dl className="rounded-lg bg-gray-50 px-4 py-3 text-sm space-y-1">
-          <div className="flex justify-between">
-            <dt className="text-gray-600">Statement closing balance</dt>
-            <dd className="tabular-nums">{formatDollars(closingBalanceCents)}</dd>
-          </div>
-          <div className="flex justify-between">
-            <dt className="text-gray-600">+ Deposits in transit</dt>
-            <dd className="tabular-nums">{formatDollars(summary.depositsInTransitCents)}</dd>
-          </div>
-          <div className="flex justify-between">
-            <dt className="text-gray-600">&minus; Outstanding payments</dt>
-            <dd className="tabular-nums">{formatDollars(summary.outstandingPaymentsCents)}</dd>
-          </div>
-          <div className="flex justify-between border-t border-gray-200 pt-1 font-semibold text-gray-900">
-            <dt>Balance the books should show</dt>
-            <dd className="tabular-nums">{formatDollars(summary.adjustedBankBalanceCents)}</dd>
-          </div>
-        </dl>
+        {closingBalanceCents === null || summary.adjustedBankBalanceCents === null ? (
+          <p className="rounded-lg bg-gray-50 px-4 py-3 text-sm text-gray-600">
+            Enter the statement closing balance to see the balance the books should show.
+          </p>
+        ) : (
+          <dl className="rounded-lg bg-gray-50 px-4 py-3 text-sm space-y-1">
+            <div className="flex justify-between">
+              <dt className="text-gray-600">Statement closing balance</dt>
+              <dd className="tabular-nums">{formatDollars(closingBalanceCents)}</dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-gray-600">+ Deposits in transit</dt>
+              <dd className="tabular-nums">{formatDollars(summary.depositsInTransitCents)}</dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-gray-600">&minus; Outstanding payments</dt>
+              <dd className="tabular-nums">{formatDollars(summary.outstandingPaymentsCents)}</dd>
+            </div>
+            <div className="flex justify-between border-t border-gray-200 pt-1 font-semibold text-gray-900">
+              <dt>Balance the books should show</dt>
+              <dd className="tabular-nums">{formatDollars(summary.adjustedBankBalanceCents)}</dd>
+            </div>
+          </dl>
+        )}
       </div>
     </section>
   );

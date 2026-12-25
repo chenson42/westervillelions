@@ -236,9 +236,6 @@ export default function ReconciliationMatchPicker({
       const dollars = (Math.abs(data.deltaCents) / 100).toFixed(2);
       return `Selected transactions must sum exactly to this line (off by $${dollars}).`;
     }
-    if (status === 409) {
-      return "One of these was just matched elsewhere — refresh and reselect.";
-    }
     return data.error || "Failed to match this bank line.";
   }
 
@@ -259,6 +256,11 @@ export default function ReconciliationMatchPicker({
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.code === "line_not_found" || data.code === "session_not_open") {
+          // The row or the session changed under us: nothing here is still true.
+          onOpenChange(false);
+          router.refresh();
+        }
         throw new Error(mapMatchError(res.status, data));
       }
       const count = typeof data.count === "number" ? data.count : selectedIds.size;

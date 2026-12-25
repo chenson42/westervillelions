@@ -55,6 +55,9 @@ import {
   getTieOutAssembly,
   getBankLinesForSession,
   getMatchedTransactionsForSession,
+  getReconciliationSessions,
+  getOutOfPeriodStatuses,
+  getLaterClosedSessionForAccount,
   listLaterClosedSessionsForAccount,
   listMatchedTransactionIds,
   type BankLineWithMatch,
@@ -300,5 +303,74 @@ describe("listMatchedTransactionIds (B-172 Increment 2a)", () => {
     const matched = await listMatchedTransactionIds(db, ["a", "b", "c", "a"]);
     expect([...matched].sort()).toEqual(["a", "c"]);
     expect(mockDbState.queue).toHaveLength(0);
+  });
+});
+
+describe("month-long reconciliation reads (DECISION-135)", () => {
+  it("getReconciliationSessions adds loadedThrough from one grouped query, keeping blank balances null", async () => {
+    mockDbState.queue.push(
+      [
+        { id: "s-1", openingBalanceCents: null, closingBalanceCents: null },
+        { id: "s-2", openingBalanceCents: 0, closingBalanceCents: null },
+      ],
+      [{ sessionId: "s-1", loadedThrough: "2001-03-09" }],
+    );
+    const rows = await getReconciliationSessions();
+    expect(rows.map((r) => [r.id, r.loadedThrough, r.openingBalanceCents])).toEqual([
+      ["s-1", "2001-03-09", null],
+      ["s-2", null, 0],
+    ]);
+    expect(mockDbState.fields).toHaveLength(2);
+  });
+
+  it("getReconciliationSessions makes no second query for an empty list", async () => {
+    mockDbState.queue.push([]);
+    expect(await getReconciliationSessions()).toEqual([]);
+    expect(mockDbState.fields).toHaveLength(1);
+  });
+
+  it("matched rows carry the entry's status and account", async () => {
+    mockDbState.queue.push([]);
+    await getMatchedTransactionsForSession("session-1");
+    const fields = mockDbState.fields[0] as Record<string, unknown>;
+    expect(fields.status).toBe(ledgerTransactions.status);
+    expect(fields.bankAccountId).toBe(ledgerTransactions.bankAccountId);
+  });
+
+  it("reads through the executor it is given, never db", async () => {
+    const calls: string[] = [];
+    const chain: Record<string, unknown> = {};
+    for (const m of ["from", "where", "orderBy", "innerJoin", "leftJoin"]) chain[m] = () => chain;
+    chain.then = (resolve: (v: unknown) => unknown) => Promise.resolve([]).then(resolve);
+    const tx = {
+      select: () => {
+        calls.push("tx");
+        return chain;
+      },
+    } as unknown as Parameters<typeof getBankLinesForSession>[1];
+    await getBankLinesForSession("s", tx);
+    await getMatchedTransactionsForSession("s", tx);
+    await getLaterClosedSessionForAccount("a", "2001-03-31", tx);
+    expect(calls).toEqual(["tx", "tx", "tx"]);
+    expect(mockDbState.fields).toHaveLength(0);
+  });
+
+  it("getOutOfPeriodStatuses passes the account's closed periods on", async () => {
+    const row = (id: string, postingDate: string) => ({
+      id,
+      postingDate,
+      description: "DEPOSIT",
+      amountCents: 500,
+      checkOrSlipNumber: null,
+    });
+    mockDbState.queue.push(
+      [row("a", "2001-02-10"), row("b", "2001-04-10")],
+      [],
+      [{ start: "2001-02-01", end: "2001-02-28" }],
+    );
+    expect(await getOutOfPeriodStatuses("s", "acct")).toEqual({
+      a: { kind: "in_no_period" },
+      b: { kind: "belongs_to", monthStart: "2001-04-01" },
+    });
   });
 });

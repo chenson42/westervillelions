@@ -24,6 +24,10 @@ export const AUDIT_NOTE_ACTIONS = [
   "sweep_batch_created",
   "sweep_closeout_marked",
   "sweep_closeout_unmarked",
+  // Month-long reconciliation (DECISION-135): a bank row was removed, or an
+  // already-entered statement balance changed. Ids, dates and cents only.
+  "reconciliation_line_removed",
+  "reconciliation_balances_changed",
 ] as const;
 
 export type AuditNoteAction = (typeof AUDIT_NOTE_ACTIONS)[number];

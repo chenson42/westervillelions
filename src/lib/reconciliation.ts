@@ -8,10 +8,16 @@
  * docs/work-log/2026-07-21-ledger-reconciliation-sessions.md (Phase 3 design)
  * and docs/decisions.md DECISION-036.
  *
+ * Client-safe. This module is also the CONTRACT CARRIER for the reconciliation
+ * routes: request/response bodies, ReconErrorCode and CloseBlocker live here, so
+ * removing or widening a member breaks tsc in every consumer (DECISION-135).
+ *
  * No new npm dependency for CSV parsing (architect's Phase 2 ruling) — a
  * Chase activity export is a small, deterministic, 6-column CSV; club-scale
  * row counts (dozens to low hundreds per statement period) don't justify a
- * streaming parser or a third-party CSV library.
+ * streaming parser or a third-party CSV library. Whole-file parsing and the
+ * repeat-upload merge live in reconciliation-upload.ts; close conditions in
+ * reconciliation-close.ts.
  *
  * All money values are integer cents. Unlike ledger_transactions'
  * positive-only + flow model, ledger_bank_lines.amountCents is SIGNED —
@@ -147,7 +153,7 @@ export function validateChaseCsvHeader(headerRow: string[]): ChaseCsvHeaderValid
 /** Parses a signed dollar-amount string ("-45.00", "1,234.56", "$12.00")
  *  into integer cents. Returns null when the value cannot be parsed as a
  *  valid amount (never throws, never silently returns 0). */
-function parseSignedDollarsToCents(raw: string): number | null {
+export function parseSignedDollarsToCents(raw: string): number | null {
   const trimmed = raw.trim();
   if (trimmed === "") return null;
   const noCommas = trimmed.replace(/,/g, "");
@@ -159,7 +165,7 @@ function parseSignedDollarsToCents(raw: string): number | null {
 /** Parses a Chase Posting Date cell (typically "MM/DD/YYYY"; ISO
  *  "YYYY-MM-DD" also accepted) into a "YYYY-MM-DD" string. Returns null on
  *  an unparseable value. */
-function parseChaseDate(raw: string): string | null {
+export function parseChaseDate(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed === "") return null;
 
@@ -186,7 +192,8 @@ export type ParsedChaseRow = {
    *  sign (deposit-slip-vs-check-number split, DECISION-036). null when
    *  blank, never "". */
   checkOrSlipNumber: string | null;
-  /** Chase's running balance — display-only, never used in tie-out math. */
+  /** Chase's running balance — never used in tie-out math; feeds the
+   *  advisory balance check (checkBankBalance). */
   balanceCents: number | null;
 };
 
@@ -296,27 +303,27 @@ export function bankLineDedupeKey(row: {
 // ---------------------------------------------------------------------------
 
 export type TieOutParams = {
-  openingBalanceCents: number;
-  closingBalanceCents: number;
+  /** null = not entered yet. Never substitute 0: blank and 0.00 differ. */
+  openingBalanceCents: number | null;
+  closingBalanceCents: number | null;
   /** Signed amountCents of every matched, in-period bank line. */
   matchedLineAmountsCents: number[];
   /** Count of in-period bank lines with no match yet — passed through
    *  unchanged into the result for the detail-page tie-out summary. Defaults
-   *  to 0 (a caller computing arithmetic-only, e.g. the close route's gate,
-   *  can omit it — that gate checks "every in-period line matched" as its
-   *  own separate condition, not via this field). */
+   *  to 0 (a caller computing arithmetic-only can omit it). */
   unmatchedInPeriodCount?: number;
 };
 
 export type TieOutResult = {
-  openingBalanceCents: number;
+  openingBalanceCents: number | null;
   matchedTotalCents: number;
-  closingBalanceCents: number;
+  closingBalanceCents: number | null;
   /** closingBalanceCents − (openingBalanceCents + matchedTotalCents).
    *  Positive delta = the stated closing balance EXCEEDS the computed
    *  cleared total (more money than the matched activity accounts for).
-   *  Zero delta = balanced. */
-  deltaCents: number;
+   *  Zero delta = balanced. null while either balance is blank. */
+  deltaCents: number | null;
+  /** false while either balance is blank. */
   balanced: boolean;
   unmatchedInPeriodCount: number;
 };
@@ -325,23 +332,157 @@ export type TieOutResult = {
  * Computes the reconciliation tie-out: opening balance + net matched,
  * in-period bank-line activity, compared against the stated closing balance.
  *
- * Used both by the close route's hard gate (any non-zero delta blocks close
- * — per the user's 2026-07-21 decision, no discrepancy-note override exists)
- * and by the session detail page's running tie-out summary.
+ * Used both by the close conditions (any non-zero delta blocks close — per the
+ * user's 2026-07-21 decision, no discrepancy-note override exists) and by the
+ * session detail page's running tie-out summary.
  */
 export function computeTieOut(params: TieOutParams): TieOutResult {
+  const { openingBalanceCents, closingBalanceCents } = params;
   const matchedTotalCents = params.matchedLineAmountsCents.reduce((sum, c) => sum + c, 0);
-  const computedCents = params.openingBalanceCents + matchedTotalCents;
-  const deltaCents = params.closingBalanceCents - computedCents;
+  const deltaCents =
+    openingBalanceCents === null || closingBalanceCents === null
+      ? null
+      : closingBalanceCents - (openingBalanceCents + matchedTotalCents);
 
   return {
-    openingBalanceCents: params.openingBalanceCents,
+    openingBalanceCents,
     matchedTotalCents,
-    closingBalanceCents: params.closingBalanceCents,
+    closingBalanceCents,
     deltaCents,
     balanced: deltaCents === 0,
     unmatchedInPeriodCount: params.unmatchedInPeriodCount ?? 0,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Money text and balance input
+// ---------------------------------------------------------------------------
+
+/** "$1085.00" / "-$45.00". No thousands separators, matching the page. */
+export function formatBankDollars(cents: number): string {
+  return `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
+}
+
+const INT4_MIN = -2_147_483_648;
+const INT4_MAX = 2_147_483_647;
+
+/** A balance field's text: blank is null (never 0), "0" is 0; anything that is
+ *  not a money amount, or does not fit the int4 column, is refused. */
+export function parseBalanceInput(
+  raw: string,
+): { ok: true; cents: number | null } | { ok: false } {
+  if (raw.trim() === "") return { ok: true, cents: null };
+  const cents = parseSignedDollarsToCents(raw);
+  if (cents === null || cents < INT4_MIN || cents > INT4_MAX) return { ok: false };
+  return { ok: true, cents };
+}
+
+// ---------------------------------------------------------------------------
+// New-session defaults
+// ---------------------------------------------------------------------------
+
+/** "YYYY-MM-DD" for a UTC year / 0-based month / day; day 0 rolls back a month. */
+function isoDate(year: number, month0: number, day: number): string {
+  return new Date(Date.UTC(year, month0, day)).toISOString().slice(0, 10);
+}
+
+function monthRange(year: number, month0: number): { start: string; end: string } {
+  return { start: isoDate(year, month0, 1), end: isoDate(year, month0 + 1, 0) };
+}
+
+/**
+ * The period the new-session form proposes for an account. No session yet: the
+ * month before today's. Otherwise the month after `latestPeriodEnd`, never
+ * later than today's month.
+ *
+ * @param today  easternDateString(new Date())
+ */
+export function defaultSessionPeriod(
+  latestPeriodEnd: string | null,
+  today: string,
+): { start: string; end: string } {
+  const [ty, tm] = today.split("-").map(Number);
+  if (latestPeriodEnd === null) return monthRange(ty, tm - 2);
+
+  const [ly, lm] = latestPeriodEnd.split("-").map(Number);
+  const next = monthRange(ly, lm); // lm is 1-based, so this is the following month
+  const current = monthRange(ty, tm - 1);
+  return next.start > current.start ? current : next;
+}
+
+/**
+ * The prior month's closing balance for a session starting on `periodStart`:
+ * the session on the same account ending the day before, only when its closing
+ * is entered (open or closed). A gap suggests nothing.
+ *
+ * @param accountSessions  sessions of ONE bank account.
+ */
+export function openingSuggestion(
+  accountSessions: {
+    statementPeriodStart: string;
+    statementPeriodEnd: string;
+    closingBalanceCents: number | null;
+  }[],
+  periodStart: string,
+): { cents: number; priorPeriodStart: string } | null {
+  const [y, m, d] = periodStart.split("-").map(Number);
+  const dayBefore = isoDate(y, m - 1, d - 1);
+  const prior = accountSessions.find((s) => s.statementPeriodEnd === dayBefore);
+  if (!prior || prior.closingBalanceCents === null) return null;
+  return { cents: prior.closingBalanceCents, priorPeriodStart: prior.statementPeriodStart };
+}
+
+// ---------------------------------------------------------------------------
+// Loaded-through date, bank balance check, removable rows
+// ---------------------------------------------------------------------------
+
+/** The latest in-period posting date the session holds, from any upload. */
+export function loadedThroughDate(
+  lines: { postingDate: string; inStatementPeriod: boolean }[],
+): string | null {
+  let latest: string | null = null;
+  for (const l of lines) {
+    if (l.inStatementPeriod && (latest === null || l.postingDate > latest)) latest = l.postingDate;
+  }
+  return latest;
+}
+
+export type BankBalanceCheck =
+  | { state: "matches"; date: string; bankCents: number }
+  /** differenceCents = the bank's figure minus what the rows add up to. */
+  | { state: "differs"; date: string; bankCents: number; differenceCents: number }
+  | { state: "cannot_check"; reason: "no_opening" | "no_bank_balance" };
+
+/** Opening + the in-period rows dated on or before the bank balance's date,
+ *  against the bank's own running balance. A warning only; blocks nothing. */
+export function checkBankBalance(i: {
+  openingBalanceCents: number | null;
+  bankBalanceCents: number | null;
+  bankBalanceDate: string | null;
+  lines: { postingDate: string; amountCents: number; inStatementPeriod: boolean }[];
+}): BankBalanceCheck {
+  const { openingBalanceCents, bankBalanceCents, bankBalanceDate } = i;
+  if (openingBalanceCents === null) return { state: "cannot_check", reason: "no_opening" };
+  if (bankBalanceCents === null || bankBalanceDate === null) {
+    return { state: "cannot_check", reason: "no_bank_balance" };
+  }
+  const rowsCents = i.lines
+    .filter((l) => l.inStatementPeriod && l.postingDate <= bankBalanceDate)
+    .reduce((sum, l) => sum + l.amountCents, openingBalanceCents);
+  const differenceCents = bankBalanceCents - rowsCents;
+  return differenceCents === 0
+    ? { state: "matches", date: bankBalanceDate, bankCents: bankBalanceCents }
+    : { state: "differs", date: bankBalanceDate, bankCents: bankBalanceCents, differenceCents };
+}
+
+/** Whether Remove is offered for (and accepted on) a row of an open session.
+ *  Used by the grid and by the removal write. */
+export function isRemovableLine(l: {
+  notInLatest: boolean;
+  inStatementPeriod: boolean;
+  matched: boolean;
+}): boolean {
+  return l.notInLatest || (l.inStatementPeriod && !l.matched);
 }
 
 // ---------------------------------------------------------------------------
@@ -492,14 +633,18 @@ export function computeSelectionSummary(
  *
  * - `reconciled`:   a copy is in another session's period and is matched.
  * - `unmatched_elsewhere`: a copy is in another session's period, not matched.
- * - `in_no_period`: no session holds this line in its period. This is a real
- *   gap (a late, back-dated posting the owning month's file did not contain),
- *   to be recorded through the app.
+ * - `in_no_period`: no session holds this line in its period and it is dated in
+ *   a month that is already closed. This is a real gap (a late, back-dated
+ *   posting the owning month's file did not contain), to be recorded through
+ *   the app.
+ * - `belongs_to`:   no copy elsewhere, but its month is still open or has no
+ *   session yet — the normal mid-month case. monthStart is "YYYY-MM-01".
  */
 export type OutOfPeriodStatus =
   | { kind: "reconciled"; periodStart: string; sessionId: string }
   | { kind: "unmatched_elsewhere"; periodStart: string; sessionId: string }
-  | { kind: "in_no_period" };
+  | { kind: "in_no_period" }
+  | { kind: "belongs_to"; monthStart: string };
 
 type ClassifyLine = {
   id: string;
@@ -521,11 +666,15 @@ export type InPeriodCopy = ClassifyLine & {
  * the dedupe key WITHOUT the occurrence index (that index depends on how many
  * identical rows each file held, so it differs between exports). Identical
  * rows are paired one-to-one: the first out-of-period copy takes a matched
- * in-period copy first, then an unmatched one; extra copies are in_no_period.
+ * in-period copy first, then an unmatched one; a row with no copy left is
+ * in_no_period when its date is inside a closed period, else belongs_to.
+ *
+ * @param closedPeriods  periods of the CLOSED sessions on the same account.
  */
 export function classifyOutOfPeriodLines(
   outOfPeriod: ClassifyLine[],
   inPeriodElsewhere: InPeriodCopy[],
+  closedPeriods: PeriodRange[],
 ): Map<string, OutOfPeriodStatus> {
   const pool = new Map<string, InPeriodCopy[]>();
   for (const c of inPeriodElsewhere) {
@@ -551,7 +700,15 @@ export function classifyOutOfPeriodLines(
   for (const line of ordered) {
     const copy = pool.get(bankLineDedupeKey(line, 0))?.shift();
     if (!copy) {
-      result.set(line.id, { kind: "in_no_period" });
+      const closed = closedPeriods.some(
+        (period) => line.postingDate >= period.start && line.postingDate <= period.end,
+      );
+      result.set(
+        line.id,
+        closed
+          ? { kind: "in_no_period" }
+          : { kind: "belongs_to", monthStart: `${line.postingDate.slice(0, 7)}-01` },
+      );
     } else {
       result.set(line.id, {
         kind: copy.matched ? "reconciled" : "unmatched_elsewhere",
@@ -568,4 +725,130 @@ export const OUT_OF_PERIOD_REFUSAL = {
   code: "out_of_period",
   error:
     "This bank row is outside this statement period. Match or record it in the reconciliation for its own month.",
+} as const;
+
+// ---------------------------------------------------------------------------
+// Contract carrier: close conditions, error codes, request/response bodies
+// for /api/admin/ledger/reconciliation/sessions (DECISION-135)
+// ---------------------------------------------------------------------------
+
+/** One reason a session cannot close. Built by closeBlockers() and worded by
+ *  closeBlockerMessage() (reconciliation-close.ts), in this union's order. */
+export type CloseBlocker =
+  | { code: "balance_missing"; missing: ("opening" | "closing")[] }
+  | { code: "upload_not_after_period_end"; periodEnd: string }
+  | { code: "unmatched_lines"; bankLineIds: string[] }
+  | { code: "entries_mismatch"; bankLineIds: string[] }
+  | { code: "transaction_not_posted"; transactionIds: string[] }
+  | { code: "transaction_account_mismatch"; transactionIds: string[] }
+  | { code: "out_of_balance"; deltaCents: number };
+
+export type ReconErrorCode =
+  | "session_not_open"
+  | "session_not_closed"
+  | "manage_required"
+  | "try_again"
+  | "invalid_balance"
+  | "wrong_account_suspected"
+  | "line_not_found"
+  | "line_matched"
+  | "line_other_month"
+  | "out_of_period"
+  | "already_matched"
+  | "transaction_matched_elsewhere"
+  | "transaction_reconciled"
+  | "transaction_not_posted"
+  | "transaction_account_mismatch"
+  | "sum_mismatch"
+  | "close_blocked"
+  | "later_month_closed"
+  | "possible_duplicate";
+
+/** Every error body. `error` is a sentence the UI can show. The optional
+ *  fields accompany the codes named beside them. */
+export type ReconErrorBody = {
+  error: string;
+  code?: ReconErrorCode;
+  /** sum_mismatch */
+  selectedSumCents?: number;
+  bankLineAmountCents?: number;
+  deltaCents?: number;
+  /** 404 on match */
+  missingTransactionIds?: string[];
+  /** transaction_* codes on match */
+  invalidTransactionIds?: string[];
+  /** later_month_closed */
+  blockingSessionId?: string;
+};
+
+export type CreateSessionBody = {
+  bankAccountId: string;
+  statementPeriodStart: string;
+  statementPeriodEnd: string;
+  openingBalanceCents: number | null;
+  closingBalanceCents: number | null;
+};
+
+/** PATCH sessions/[sessionId]. Absent key = unchanged; null = clear. */
+export type SaveBalancesBody = {
+  openingBalanceCents?: number | null;
+  closingBalanceCents?: number | null;
+};
+
+export type SaveBalancesResponse = {
+  sessionId: string;
+  openingBalanceCents: number | null;
+  closingBalanceCents: number | null;
+};
+
+export type UploadResponse = {
+  sessionId: string;
+  /** Posted rows in the file (pending rows are counted separately). */
+  rowsInFile: number;
+  added: number;
+  alreadyLoaded: number;
+  /** Rows marked "not in the latest download" after this upload. */
+  markedNotInFile: number;
+  pendingNotLoaded: number;
+  olderFile: boolean;
+  noneInPeriod: boolean;
+  loadedThrough: string | null;
+};
+
+export type WrongAccountReason = "account_digits" | "no_overlap";
+
+/** 409 from upload; the client re-posts the same File with confirmAccount="true". */
+export type WrongAccountBody = {
+  error: string;
+  code: "wrong_account_suspected";
+  reason: WrongAccountReason;
+};
+
+export type RemoveLineResponse = { removed: true; unmatchedCount: number };
+
+export type CloseSessionResponse = { sessionId: string; status: "closed"; clearedCount: number };
+
+export type CloseBlockedBody = {
+  error: string;
+  code: "close_blocked";
+  blockers: CloseBlocker[];
+};
+
+/** Refusals every session route can answer with. */
+export const SESSION_NOT_FOUND = { error: "Session not found" } as const;
+export const SESSION_NOT_OPEN_REFUSAL = {
+  code: "session_not_open",
+  error: "This session is closed. Reload the page.",
+} as const;
+export const TRY_AGAIN_REFUSAL = {
+  code: "try_again",
+  error: "Someone else was changing these records. Try again.",
+} as const;
+export const LINE_NOT_FOUND_REFUSAL = {
+  code: "line_not_found",
+  error: "That row is no longer here. Reload the page.",
+} as const;
+export const ALREADY_MATCHED_REFUSAL = {
+  code: "already_matched",
+  error: "This bank line is already matched — unmatch it first",
 } as const;

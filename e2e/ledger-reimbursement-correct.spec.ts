@@ -201,8 +201,16 @@ async function seedSession(args: {
   lineCents: number;
   lineDesc: string;
   slip?: string;
+  /** A month that has ended, uploaded since: the only kind that can close (DECISION-135). */
+  finished?: boolean;
 }): Promise<{ sessionId: string; lineId: string }> {
-  const { start, end } = monthBounds();
+  let { start, end } = monthBounds();
+  if (args.finished) {
+    const dayBefore = new Date(`${start}T00:00:00Z`);
+    dayBefore.setUTCDate(0);
+    end = dayBefore.toISOString().slice(0, 10);
+    start = `${end.slice(0, 7)}-01`;
+  }
   const [session] = await db
     .insert(ledgerReconciliationSessions)
     .values({
@@ -213,6 +221,7 @@ async function seedSession(args: {
       closingBalanceCents: args.closingCents,
       status: "open",
       csvFilename: SESSION_CSV,
+      uploadedAt: args.finished ? new Date() : null,
     })
     .returning({ id: ledgerReconciliationSessions.id });
   const [line] = await db
@@ -220,7 +229,7 @@ async function seedSession(args: {
     .values({
       sessionId: session.id,
       bankAccountId: args.bankAccountId,
-      postingDate: todayIso(),
+      postingDate: args.finished ? end : todayIso(),
       description: args.lineDesc,
       amountCents: args.lineCents,
       checkOrSlipNumber: args.slip ?? null,
@@ -315,6 +324,7 @@ async function seedFixtures(): Promise<void> {
     lineCents: -FILL_CENTS,
     lineDesc: `${TAG} bank line fill`,
     slip: CHECK_NUMBER,
+    finished: true,
   });
   ids.fillSessionId = fill.sessionId;
   ids.fillLineId = fill.lineId;

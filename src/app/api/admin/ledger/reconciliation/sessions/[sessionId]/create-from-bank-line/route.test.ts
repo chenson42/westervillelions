@@ -14,6 +14,7 @@ import type { NextRequest } from "next/server";
 
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/permissions-server", () => ({ hasFeature: vi.fn() }));
+vi.mock("@/lib/reconciliation-writes", () => ({ createFromBankLine: vi.fn() }));
 vi.mock("@/lib/reconciliation-queries", () => ({
   getReconciliationSessionById: vi.fn(),
   getBankLineById: vi.fn(),
@@ -24,13 +25,11 @@ const { st } = vi.hoisted(() => ({
   st: {
     queues: new Map<unknown, unknown[][]>(),
     selectedTables: [] as unknown[],
-    inserts: [] as { table: unknown; values: Record<string, unknown> }[],
-    transactions: 0,
   },
 }));
 
-vi.mock("@/lib/db", () => {
-  const handle = {
+vi.mock("@/lib/db", () => ({
+  db: {
     select: () => {
       let result: unknown[] = [];
       const chain: Record<string, unknown> = {
@@ -49,23 +48,8 @@ vi.mock("@/lib/db", () => {
       };
       return chain;
     },
-    insert: (table: unknown) => ({
-      values: (values: Record<string, unknown>) => {
-        st.inserts.push({ table, values });
-        return { returning: () => Promise.resolve([{ id: `new-${st.inserts.length}` }]) };
-      },
-    }),
-  };
-  return {
-    db: {
-      ...handle,
-      transaction: async (cb: (t: unknown) => unknown) => {
-        st.transactions += 1;
-        return cb(handle);
-      },
-    },
-  };
-});
+  },
+}));
 
 import { GET, POST } from "./route";
 import { auth } from "@/lib/auth";
@@ -75,6 +59,7 @@ import {
   getMatchForBankLine,
   getReconciliationSessionById,
 } from "@/lib/reconciliation-queries";
+import { createFromBankLine } from "@/lib/reconciliation-writes";
 import {
   ledgerFunds,
   ledgerReimbursements,
@@ -137,8 +122,12 @@ const BODY = {
 beforeEach(() => {
   st.queues = new Map();
   st.selectedTables = [];
-  st.inserts = [];
-  st.transactions = 0;
+  vi.mocked(createFromBankLine).mockReset();
+  vi.mocked(createFromBankLine).mockResolvedValue({
+    outcome: "created",
+    transactionId: "new-1",
+    matchId: "new-2",
+  });
   vi.mocked(auth).mockResolvedValue({ user: { id: "u-pay", memberId: "m-pay" } } as never);
   vi.mocked(hasFeature).mockResolvedValue(true);
   vi.mocked(getReconciliationSessionById).mockResolvedValue({
@@ -233,14 +222,13 @@ describe("POST double-booking guard (T35)", () => {
     expect(json.candidates).toHaveLength(1);
     expect(json.candidates[0]).toMatchObject({ transactionId: "txn-1", needsBankAccount: true });
     expect(json.error).toMatch(/count it twice/);
-    expect(st.inserts).toHaveLength(0);
-    expect(st.transactions).toBe(0);
+    expect(createFromBankLine).not.toHaveBeenCalled();
   });
 
   it("with acknowledgeDuplicate: true it creates and matches (201), without even asking the finder", async () => {
     const res = await POST(postReq({ ...BODY, acknowledgeDuplicate: true }), ctx);
     expect(res.status).toBe(201);
-    expect(st.inserts).toHaveLength(2);
+    expect(createFromBankLine).toHaveBeenCalledTimes(1);
     expect(st.selectedTables).not.toContain(ledgerTransactions);
   });
 
@@ -251,7 +239,7 @@ describe("POST double-booking guard (T35)", () => {
       expect(res.status).toBe(400);
       expect((await res.json()).error).toBe("acknowledgeDuplicate must be a boolean");
     }
-    expect(st.inserts).toHaveLength(0);
+    expect(createFromBankLine).not.toHaveBeenCalled();
   });
 
   it("acknowledgeDuplicate: false is the same as absent", async () => {
@@ -266,18 +254,38 @@ describe("POST double-booking guard (T35)", () => {
     expect(st.selectedTables).not.toContain(ledgerTransactions);
   });
 
-  it("no candidate is a plain 201 with the bank line's date, amount and the session's account", async () => {
+  it("no candidate is a plain 201; date, amount and account are left to the locked write", async () => {
     q(ledgerTransactions, []);
     const res = await POST(postReq(BODY), ctx);
     expect(res.status).toBe(201);
-    expect(st.inserts[0].values).toMatchObject({
-      txnDate: "2026-10-01",
-      amountCents: 4500,
-      bankAccountId: ACCT,
-      status: "posted",
-      flow: "expense",
+    expect(createFromBankLine).toHaveBeenCalledWith({
+      sessionId: SESSION,
+      bankLineId: LINE,
+      actorUserId: "u-pay",
+      values: {
+        fundId: "fund-1",
+        categoryId: null,
+        party: null,
+        memo: null,
+        flow: "expense",
+        paymentMethod: "check",
+        checkNumber: null,
+      },
     });
     expect(await res.json()).toEqual({ transactionId: "new-1", matchId: "new-2" });
+  });
+
+  it.each([
+    ["already_matched", 409],
+    ["out_of_period", 409],
+    ["line_not_found", 404],
+    ["zero_amount", 400],
+    ["not_open", 409],
+    ["try_again", 409],
+  ] as const)("the locked write's %s is %i", async (outcome, status) => {
+    q(ledgerTransactions, []);
+    vi.mocked(createFromBankLine).mockResolvedValue({ outcome });
+    expect((await POST(postReq(BODY), ctx)).status).toBe(status);
   });
 
   it("every existing validation still runs before the guard (a 400 never becomes a 409)", async () => {
@@ -306,6 +314,6 @@ describe("POST out-of-period line (2026-12-03)", () => {
     const res = await POST(postReq({ ...BODY, acknowledgeDuplicate: true }), ctx);
     expect(res.status).toBe(409);
     expect((await res.json()).code).toBe("out_of_period");
-    expect(st.inserts).toHaveLength(0);
+    expect(createFromBankLine).not.toHaveBeenCalled();
   });
 });

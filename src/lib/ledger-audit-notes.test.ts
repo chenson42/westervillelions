@@ -36,6 +36,12 @@ describe("AUDIT_NOTE_ACTIONS", () => {
     expect(AUDIT_NOTE_ACTIONS.filter((a) => corrections.has(a))).toEqual([]);
   });
 
+  it("A1: includes the two month-long reconciliation notes (DECISION-135)", () => {
+    expect(AUDIT_NOTE_ACTIONS).toEqual(
+      expect.arrayContaining(["reconciliation_line_removed", "reconciliation_balances_changed"]),
+    );
+  });
+
   it("includes the three sweep notes (B-172 Increment 2a, break site 20) and not the void, which is a correction", () => {
     expect(AUDIT_NOTE_ACTIONS).toEqual(
       expect.arrayContaining(["sweep_batch_created", "sweep_closeout_marked", "sweep_closeout_unmarked"]),

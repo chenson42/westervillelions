@@ -2,6 +2,26 @@ import Link from "next/link";
 import type { ReconciliationSessionListRow } from "@/lib/reconciliation-queries";
 import { formatCalendarDate } from "@/lib/format-date";
 
+function balanceText(cents: number | null): string {
+  return cents === null ? "—" : formatDollars(cents);
+}
+
+/** The gray notes beside the status badge. */
+function statusNotes(s: ReconciliationSessionListRow): string[] {
+  const open = s.status === "open";
+  const notes: string[] = [];
+  if (!s.uploadedAt) notes.push("no bank activity yet");
+  else if (open) {
+    notes.push(
+      s.loadedThrough
+        ? `loaded through ${formatCalendarDate(s.loadedThrough)}`
+        : "no rows in this month yet",
+    );
+  }
+  if (open && s.closingBalanceCents === null) notes.push("awaiting statement");
+  return notes;
+}
+
 function formatDollars(cents: number): string {
   const sign = cents < 0 ? "-" : "";
   return `${sign}$${(Math.abs(cents) / 100).toFixed(2)}`;
@@ -29,7 +49,7 @@ export default function ReconciliationSessionList({
 
   return (
     <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto">
         <table className="min-w-full divide-y divide-gray-200">
           <thead className="bg-gray-50">
             <tr>
@@ -69,10 +89,10 @@ export default function ReconciliationSessionList({
                   {formatCalendarDate(s.statementPeriodStart)} &ndash; {formatCalendarDate(s.statementPeriodEnd)}
                 </td>
                 <td className="px-4 py-3 text-sm text-gray-700 tabular-nums text-right whitespace-nowrap">
-                  {formatDollars(s.openingBalanceCents)}
+                  {balanceText(s.openingBalanceCents)}
                 </td>
                 <td className="px-4 py-3 text-sm text-gray-700 tabular-nums text-right whitespace-nowrap">
-                  {formatDollars(s.closingBalanceCents)}
+                  {balanceText(s.closingBalanceCents)}
                 </td>
                 <td className="px-4 py-3 text-sm whitespace-nowrap">
                   {s.status === "closed" ? (
@@ -84,11 +104,11 @@ export default function ReconciliationSessionList({
                       Open
                     </span>
                   )}
-                  {!s.uploadedAt && (
-                    <span className="ml-2 text-xs text-gray-400 whitespace-nowrap">
-                      no statement yet
+                  {statusNotes(s).map((note) => (
+                    <span key={note} className="ml-2 text-xs text-gray-500 whitespace-nowrap">
+                      {note}
                     </span>
-                  )}
+                  ))}
                 </td>
                 <td className="px-4 py-3 text-right whitespace-nowrap">
                   <Link

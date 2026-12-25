@@ -60,4 +60,13 @@ describe("summarizeOutstanding", () => {
     expect(s.outstandingPayments).toEqual([]);
     expect(s.adjustedBankBalanceCents).toBe(233_722);
   });
+
+  it("blank closing balance: both lists and totals, no adjusted balance (O1)", () => {
+    const s = summarizeOutstanding([txn("a", "2026-11-13", "income", 100)], {
+      ...NOV,
+      closingBalanceCents: null,
+    });
+    expect(s.depositsInTransitCents).toBe(100);
+    expect(s.adjustedBankBalanceCents).toBeNull();
+  });
 });

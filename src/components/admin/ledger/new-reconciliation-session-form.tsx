@@ -4,6 +4,15 @@ import { useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
+import {
+  defaultSessionPeriod,
+  openingSuggestion,
+  parseBalanceInput,
+  type CreateSessionBody,
+} from "@/lib/reconciliation";
+import { easternDateString } from "@/lib/eastern-date";
+import type { ReconciliationSessionListRow } from "@/lib/reconciliation-queries";
+import { BALANCE_INPUT_ERROR, centsToInput } from "./reconciliation-balances-form";
 
 export interface ReconciliationAccountOption {
   id: string;
@@ -17,30 +26,8 @@ interface NewReconciliationSessionFormProps {
   /** Cash-type accounts (Petty Cash, T-20) are already filtered out by the
    *  caller — the server re-enforces this on POST regardless. */
   accounts: ReconciliationAccountOption[];
-}
-
-/** Parses a dollar string into signed integer cents. Unlike the main
- *  transaction form's parseDollars(), balances may legitimately be zero or
- *  negative (an overdrawn account), so this does not reject <= 0. */
-function parseSignedDollars(value: string): number | null {
-  const trimmed = value.trim();
-  if (trimmed === "") return null;
-  const n = parseFloat(trimmed.replace(/[$,]/g, ""));
-  if (isNaN(n)) return null;
-  return Math.round(n * 100);
-}
-
-function toDateInputValue(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/** Most banks post their statement for the month that just closed, so a new
- *  session almost always covers the previous calendar month. */
-function previousMonthRange(): { start: string; end: string } {
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const end = new Date(now.getFullYear(), now.getMonth(), 0);
-  return { start: toDateInputValue(start), end: toDateInputValue(end) };
+  /** Every session (unfiltered): proposes the period and opening balance. */
+  sessions: ReconciliationSessionListRow[];
 }
 
 /**
@@ -55,25 +42,42 @@ function previousMonthRange(): { start: string; end: string } {
  */
 export default function NewReconciliationSessionForm({
   accounts,
+  sessions,
 }: NewReconciliationSessionFormProps) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const defaultRange = previousMonthRange();
-  const [bankAccountId, setBankAccountId] = useState(accounts[0]?.id ?? "");
-  const [periodStart, setPeriodStart] = useState(defaultRange.start);
-  const [periodEnd, setPeriodEnd] = useState(defaultRange.end);
-  const [openingBalance, setOpeningBalance] = useState("");
+  const [bankAccountId, setBankAccountId] = useState("");
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
+  /** null until the user types: the field shows the prior month's closing. */
+  const [typedOpening, setTypedOpening] = useState<string | null>(null);
   const [closingBalance, setClosingBalance] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [balanceError, setBalanceError] = useState(false);
+
+  const accountSessions = sessions.filter((s) => s.bankAccountId === bankAccountId);
+  const suggestion = periodStart ? openingSuggestion(accountSessions, periodStart) : null;
+  const openingBalance = typedOpening ?? centsToInput(suggestion?.cents ?? null);
+
+  function chooseAccount(id: string) {
+    const latestEnd = sessions
+      .filter((s) => s.bankAccountId === id)
+      .reduce<string | null>(
+        (max, s) => (max === null || s.statementPeriodEnd > max ? s.statementPeriodEnd : max),
+        null,
+      );
+    const range = defaultSessionPeriod(latestEnd, easternDateString(new Date()));
+    setBankAccountId(id);
+    setPeriodStart(range.start);
+    setPeriodEnd(range.end);
+  }
 
   function handleOpenChange(val: boolean) {
     if (val) {
-      const range = previousMonthRange();
-      setBankAccountId(accounts[0]?.id ?? "");
-      setPeriodStart(range.start);
-      setPeriodEnd(range.end);
-      setOpeningBalance("");
+      chooseAccount(accounts[0]?.id ?? "");
+      setTypedOpening(null);
       setClosingBalance("");
+      setBalanceError(false);
     }
     setOpen(val);
   }
@@ -100,12 +104,13 @@ export default function NewReconciliationSessionForm({
       toast.error("Statement start date must be on or before the end date.");
       return;
     }
-    const openingCents = parseSignedDollars(openingBalance);
-    const closingCents = parseSignedDollars(closingBalance);
-    if (openingCents === null || closingCents === null) {
-      toast.error("Enter valid opening and closing balances.");
+    const opening = parseBalanceInput(openingBalance);
+    const closing = parseBalanceInput(closingBalance);
+    if (!opening.ok || !closing.ok) {
+      setBalanceError(true);
       return;
     }
+    setBalanceError(false);
 
     setSubmitting(true);
     try {
@@ -116,9 +121,9 @@ export default function NewReconciliationSessionForm({
           bankAccountId,
           statementPeriodStart: periodStart,
           statementPeriodEnd: periodEnd,
-          openingBalanceCents: openingCents,
-          closingBalanceCents: closingCents,
-        }),
+          openingBalanceCents: opening.cents,
+          closingBalanceCents: closing.cents,
+        } satisfies CreateSessionBody),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -166,8 +171,8 @@ export default function NewReconciliationSessionForm({
             New reconciliation session
           </Dialog.Title>
           <Dialog.Description className="mt-1 text-sm text-gray-500">
-            Pick the account and statement period, then enter the opening and closing
-            balances from the statement. You&rsquo;ll upload the CSV on the next screen.
+            Pick the account and month. You can leave the balances blank and enter them when
+            the statement arrives. You&rsquo;ll upload the bank activity on the next screen.
           </Dialog.Description>
 
           <form onSubmit={handleSubmit} className="space-y-4 mt-4">
@@ -178,7 +183,7 @@ export default function NewReconciliationSessionForm({
               <select
                 id="nrs-account"
                 value={bankAccountId}
-                onChange={(e) => setBankAccountId(e.target.value)}
+                onChange={(e) => chooseAccount(e.target.value)}
                 required
                 className="block w-full rounded-lg border border-gray-300 py-2 pl-3 pr-8 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
               >
@@ -224,20 +229,17 @@ export default function NewReconciliationSessionForm({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="nrs-opening" className="block text-sm font-medium text-gray-700 mb-1">
                   Opening balance ($)
                 </label>
                 <input
                   id="nrs-opening"
-                  type="number"
-                  step="0.01"
+                  type="text"
                   value={openingBalance}
-                  onChange={(e) => setOpeningBalance(e.target.value)}
-                  required
-                  placeholder="0.00"
-                  className="block w-full rounded-lg border border-gray-300 py-2 pl-3 pr-3 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
+                  onChange={(e) => setTypedOpening(e.target.value)}
+                  className="block w-full min-h-[44px] rounded-lg border border-gray-300 py-2 pl-3 pr-3 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
                 />
               </div>
               <div>
@@ -246,22 +248,28 @@ export default function NewReconciliationSessionForm({
                 </label>
                 <input
                   id="nrs-closing"
-                  type="number"
-                  step="0.01"
+                  type="text"
                   value={closingBalance}
                   onChange={(e) => setClosingBalance(e.target.value)}
-                  required
-                  placeholder="0.00"
-                  className="block w-full rounded-lg border border-gray-300 py-2 pl-3 pr-3 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
+                  aria-describedby="nrs-closing-hint"
+                  className="block w-full min-h-[44px] rounded-lg border border-gray-300 py-2 pl-3 pr-3 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
                 />
+                <p id="nrs-closing-hint" className="mt-1 text-xs text-gray-500">
+                  Enter when the statement arrives.
+                </p>
               </div>
             </div>
+            {balanceError && (
+              <p className="text-sm text-red-600" role="alert">
+                {BALANCE_INPUT_ERROR}
+              </p>
+            )}
 
             <div className="flex justify-end gap-3 pt-1">
               <Dialog.Close asChild>
                 <button
                   type="button"
-                  className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition"
+                  className="min-h-[44px] rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition"
                 >
                   Cancel
                 </button>
@@ -269,7 +277,7 @@ export default function NewReconciliationSessionForm({
               <button
                 type="submit"
                 disabled={submitting}
-                className="bg-lions-blue text-white px-5 py-2 rounded-lg text-sm font-semibold hover:bg-lions-blue-dark transition disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-lions-blue"
+                className="min-h-[44px] bg-lions-blue text-white px-5 py-2 rounded-lg text-sm font-semibold hover:bg-lions-blue-dark transition disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-lions-blue"
               >
                 {submitting ? "Creating…" : "Create session"}
               </button>

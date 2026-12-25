@@ -35,13 +35,14 @@ export type OutstandingSummary = {
   depositsInTransitCents: number;
   outstandingPaymentsCents: number;
   /** Statement closing balance + deposits in transit − outstanding payments:
-   *  the balance the books should show for this account at period end. */
-  adjustedBankBalanceCents: number;
+   *  the balance the books should show for this account at period end.
+   *  null while the closing balance is blank. */
+  adjustedBankBalanceCents: number | null;
 };
 
 export function summarizeOutstanding(
   candidates: OutstandingInput[],
-  period: { start: string; end: string; closingBalanceCents: number },
+  period: { start: string; end: string; closingBalanceCents: number | null },
 ): OutstandingSummary {
   const inScope = candidates
     .filter((c) => c.txnDate <= period.end)
@@ -59,6 +60,8 @@ export function summarizeOutstanding(
     depositsInTransitCents,
     outstandingPaymentsCents,
     adjustedBankBalanceCents:
-      period.closingBalanceCents + depositsInTransitCents - outstandingPaymentsCents,
+      period.closingBalanceCents === null
+        ? null
+        : period.closingBalanceCents + depositsInTransitCents - outstandingPaymentsCents,
   };
 }

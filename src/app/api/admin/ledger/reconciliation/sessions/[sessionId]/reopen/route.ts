@@ -15,22 +15,18 @@
  * funds, budgets, entities, opening balances").
  *
  * Response 200: { sessionId, status: 'open', revertedTxnCount }
- * 404 — session not found
- * 409 — session is not closed, or a later-period session on this account is
- *       already closed (blockingSessionId included)
+ * 404 — session not found (or non-UUID id)
+ * 409 — `session_not_closed`, `later_month_closed` (blockingSessionId
+ *       included), or `try_again`
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { db } from "@/lib/db";
-import { ledgerTransactions, ledgerReconciliationSessions } from "@/lib/db/schema";
-import { eq } from "drizzle-orm";
 import { hasFeature } from "@/lib/permissions-server";
 import { FEATURES } from "@/lib/permissions";
-import {
-  getReconciliationSessionById,
-  getLaterClosedSessionForAccount,
-} from "@/lib/reconciliation-queries";
+import { isUuid } from "@/lib/utils";
+import { reopenSession } from "@/lib/reconciliation-writes";
+import { sessionRefusal } from "../../route-shared";
 
 /** "Jul 1–Jul 31, 2025" — human period label for the blocking-session error message. */
 function formatPeriodLabel(start: string, end: string): string {
@@ -60,65 +56,41 @@ export async function POST(
     }
 
     const { sessionId } = await params;
+    if (!isUuid(sessionId)) return sessionRefusal("not_found");
 
-    // 1. Session must be closed
-    const reconSession = await getReconciliationSessionById(sessionId);
-    if (!reconSession) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
-    if (reconSession.status !== "closed") {
-      return NextResponse.json({ error: "This session is already open" }, { status: 409 });
-    }
-
-    // 2. Ordering rule: can't reopen while a later-period session on the same
-    // account is already closed
-    const blockingSession = await getLaterClosedSessionForAccount(
-      reconSession.bankAccountId,
-      reconSession.statementPeriodEnd,
-    );
-    if (blockingSession) {
-      return NextResponse.json(
-        {
-          error: `Cannot reopen — the session for ${formatPeriodLabel(
-            blockingSession.statementPeriodStart,
-            blockingSession.statementPeriodEnd,
-          )} is already closed. Reopen that session first.`,
-          blockingSessionId: blockingSession.id,
-        },
-        { status: 409 },
-      );
-    }
-
-    // 3. Atomic: revert only rows this session's close touched + reopen the session
-    const now = new Date();
-    const revertedTxnCount = await db.transaction(async (tx) => {
-      const reverted = await tx
-        .update(ledgerTransactions)
-        .set({
-          reconciled: false,
-          reconciledAt: null,
-          reconciledSessionId: null,
-          updatedAt: now,
-        })
-        .where(eq(ledgerTransactions.reconciledSessionId, sessionId))
-        .returning({ id: ledgerTransactions.id });
-
-      await tx
-        .update(ledgerReconciliationSessions)
-        .set({
+    const result = await reopenSession({ sessionId, actorUserId: authSession.user.id });
+    switch (result.outcome) {
+      case "reopened":
+        return NextResponse.json({
+          sessionId,
           status: "open",
-          reopenedAt: now,
-          reopenedByUserId: authSession.user.id,
-          closedAt: null,
-          closedByUserId: null,
-          updatedAt: now,
-        })
-        .where(eq(ledgerReconciliationSessions.id, sessionId));
-
-      return reverted.length;
-    });
-
-    return NextResponse.json({ sessionId, status: "open", revertedTxnCount });
+          revertedTxnCount: result.revertedTxnCount,
+        });
+      case "not_closed":
+        return NextResponse.json(
+          { error: "This session is already open", code: "session_not_closed" },
+          { status: 409 },
+        );
+      case "later_month_closed":
+        return NextResponse.json(
+          {
+            error: `Cannot reopen — the session for ${formatPeriodLabel(
+              result.blocking.statementPeriodStart,
+              result.blocking.statementPeriodEnd,
+            )} is already closed. Reopen that session first.`,
+            code: "later_month_closed",
+            blockingSessionId: result.blocking.id,
+          },
+          { status: 409 },
+        );
+      case "not_found":
+      case "try_again":
+        return sessionRefusal(result.outcome);
+      default: {
+        const _exhaustive: never = result;
+        return _exhaustive;
+      }
+    }
   } catch (error) {
     console.error("Error reopening reconciliation session:", error);
     return NextResponse.json(

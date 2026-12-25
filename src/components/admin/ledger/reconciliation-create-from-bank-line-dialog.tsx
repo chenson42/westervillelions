@@ -185,6 +185,10 @@ export default function ReconciliationCreateFromBankLineDialog({
         return;
       }
       if (!res.ok) {
+        if (data?.code === "line_not_found" || data?.code === "session_not_open") {
+          onOpenChange(false);
+          router.refresh();
+        }
         throw new Error(data.error || "Failed to create the transaction.");
       }
       toast.success("Transaction created and matched.");
