@@ -19,8 +19,9 @@ const linkClass =
  * several ledger transactions, income or expense alike, whose amounts sum
  * exactly to one bank-statement line, and commit them together — shipped and
  * is documented below as live, not Zeffy-specific (Zeffy's weekly dues
- * deposit is simply the most common real-world example). Only automatic
- * match suggestions remain "coming soon."
+ * deposit is simply the most common real-world example). Clear one-to-one pairs
+ * are suggested for confirmation (DECISION-136); suggesting several entries for
+ * one line (B-23) is not built.
  */
 export default function ReconciliationSection() {
   return (
@@ -43,6 +44,17 @@ export default function ReconciliationSection() {
           you have made stay. Pending items are not loaded until the bank posts them.
         </li>
         <li>
+          <span className="font-semibold">Confirm the suggested matches.</span> When a bank row has
+          one ledger entry for the same amount that fits no other bank row, the page lists the pair
+          under Suggested matches. Read each pair, untick any that is wrong, and choose Match N
+          ticked.
+          Nothing is matched until you do. A pair is ticked for you only when the entry is dated up
+          to 30 days before or 3 days after the bank row, or the check number matches; others are
+          listed unticked. A suggestion is always one bank row and one entry. Deposits that add up
+          several entries are not worked out for you; match those by hand. One can still be listed
+          if its total equals some single entry, so read each pair.
+        </li>
+        <li>
           <span className="font-semibold">Match</span> — for each bank-statement line, select one
           or more ledger transactions from the candidate list whose amounts sum exactly to that
           line, then commit them together as one match — a single pick is just a batch of one.
@@ -54,7 +66,10 @@ export default function ReconciliationSection() {
           that line instead. A matched line shows &ldquo;Matched &middot; N&rdquo; and expands to
           list its matched transactions, each with its own Unmatch action — correcting a wrong
           pick means unmatching the affected rows and re-selecting the corrected set, since a bank
-          line is matched once, as a complete set.
+          line is matched once, as a complete set. Entries for the same amount are listed first. A
+          new transaction made from a bank row may start with the fund and category used for the
+          last similar row; check them before saving. Paid checks, and rows whose bank description
+          starts with &ldquo;Check&rdquo; or &ldquo;Deposit&rdquo;, are not prefilled.
         </li>
         <li>
           <span className="font-semibold">Rows the bank changed.</span> If a row is marked Not in
@@ -153,13 +168,6 @@ export default function ReconciliationSection() {
           entry to the bank line, and close the session again.
         </li>
       </ul>
-
-      <div className="mt-4 rounded-2xl bg-blue-50 border border-blue-100 p-4">
-        <p className="text-sm text-blue-800">
-          <span className="font-semibold">Coming soon:</span> automatic match suggestions that
-          propose a likely batch instead of you selecting it row by row.
-        </p>
-      </div>
 
       <p className="mt-4 text-sm text-gray-700">
         Structured check numbers and the uncashed-checks list (see that section above) exist

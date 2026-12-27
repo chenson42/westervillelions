@@ -17,16 +17,11 @@ import {
   acknowledgeFlag,
   hasDuplicateCandidates,
   isCreateBlockedByDuplicate,
+  prefillNoteText,
+  showPrefillNote,
 } from "./create-from-bank-line-logic";
-
-const METHOD_LABELS: Record<string, string> = {
-  check: "Check",
-  cash: "Cash",
-  zeffy: "Zeffy",
-  debit_card: "Debit Card",
-  bill_pay: "Bill Pay",
-  other: "Other",
-};
+import { PAYMENT_METHOD_OPTIONS } from "./reconciliation-suggestions-logic";
+import type { BankLinePrefill } from "@/lib/reconciliation-prefill";
 
 function formatDollars(cents: number): string {
   const sign = cents < 0 ? "-" : "";
@@ -46,6 +41,8 @@ interface ReconciliationCreateFromBankLineDialogProps {
    * picker.
    */
   onUseCandidate: (candidate: CreateFromBankLineCandidate) => void;
+  /** Fund and category of the last similar row (DECISION-136). A default only. */
+  prefill?: BankLinePrefill;
 }
 
 /**
@@ -68,13 +65,16 @@ export default function ReconciliationCreateFromBankLineDialog({
   open,
   onOpenChange,
   onUseCandidate,
+  prefill,
 }: ReconciliationCreateFromBankLineDialogProps) {
   const router = useRouter();
   const isDebit = bankLine.amountCents < 0;
 
   const [flow, setFlow] = useState<"income" | "expense">(isDebit ? "expense" : "income");
-  const [fundId, setFundId] = useState(funds[0]?.id ?? "");
-  const [categoryId, setCategoryId] = useState("");
+  const [fundId, setFundId] = useState(prefill?.fundId ?? funds[0]?.id ?? "");
+  const [categoryId, setCategoryId] = useState(prefill?.categoryId ?? "");
+  const [fundTouched, setFundTouched] = useState(false);
+  const [categoryTouched, setCategoryTouched] = useState(false);
   const [party, setParty] = useState(bankLine.description);
   const [memo, setMemo] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("");
@@ -92,8 +92,10 @@ export default function ReconciliationCreateFromBankLineDialog({
   useEffect(() => {
     if (open) {
       setFlow(isDebit ? "expense" : "income");
-      setFundId(funds[0]?.id ?? "");
-      setCategoryId("");
+      setFundId(prefill?.fundId ?? funds[0]?.id ?? "");
+      setCategoryId(prefill?.categoryId ?? "");
+      setFundTouched(false);
+      setCategoryTouched(false);
       setParty(bankLine.description);
       setMemo("");
       setPaymentMethod("");
@@ -143,6 +145,9 @@ export default function ReconciliationCreateFromBankLineDialog({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fundId, flow]);
+
+  const fundNote = showPrefillNote(fundId, prefill?.fundId, fundTouched);
+  const categoryNote = showPrefillNote(categoryId, prefill?.categoryId, categoryTouched);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -263,7 +268,11 @@ export default function ReconciliationCreateFromBankLineDialog({
               <select
                 id="cfbl-fund"
                 value={fundId}
-                onChange={(e) => setFundId(e.target.value)}
+                onChange={(e) => {
+                  setFundId(e.target.value);
+                  setFundTouched(true);
+                }}
+                aria-describedby={fundNote ? "cfbl-fund-note" : undefined}
                 required
                 className="block w-full rounded-lg border border-gray-300 py-2 pl-3 pr-8 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
               >
@@ -273,6 +282,11 @@ export default function ReconciliationCreateFromBankLineDialog({
                   </option>
                 ))}
               </select>
+              {fundNote && prefill && (
+                <p id="cfbl-fund-note" className="mt-1 text-xs text-gray-600">
+                  {prefillNoteText(formatCalendarDate(prefill.fromDate))}
+                </p>
+              )}
             </div>
 
             <div>
@@ -282,7 +296,11 @@ export default function ReconciliationCreateFromBankLineDialog({
               <select
                 id="cfbl-category"
                 value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value)}
+                onChange={(e) => {
+                  setCategoryId(e.target.value);
+                  setCategoryTouched(true);
+                }}
+                aria-describedby={categoryNote ? "cfbl-category-note" : undefined}
                 className="block w-full rounded-lg border border-gray-300 py-2 pl-3 pr-8 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
               >
                 <option value="">Select category...</option>
@@ -292,6 +310,11 @@ export default function ReconciliationCreateFromBankLineDialog({
                   </option>
                 ))}
               </select>
+              {categoryNote && prefill && (
+                <p id="cfbl-category-note" className="mt-1 text-xs text-gray-600">
+                  {prefillNoteText(formatCalendarDate(prefill.fromDate))}
+                </p>
+              )}
             </div>
 
             <div>
@@ -342,7 +365,7 @@ export default function ReconciliationCreateFromBankLineDialog({
                 className="block w-full rounded-lg border border-gray-300 py-2 pl-3 pr-8 text-sm focus:border-lions-blue focus:outline-none focus:ring-1 focus:ring-lions-blue"
               >
                 <option value="">Not specified</option>
-                {Object.entries(METHOD_LABELS).map(([val, label]) => (
+                {PAYMENT_METHOD_OPTIONS.map(([val, label]) => (
                   <option key={val} value={val}>
                     {label}
                   </option>

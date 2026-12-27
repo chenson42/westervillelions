@@ -98,7 +98,9 @@ vi.mock("@/lib/db", async () => {
 import {
   applyUpload,
   closeSession,
+  confirmSuggestions,
   createFromBankLine,
+  judgeMatch,
   matchBankLine,
   removeBankLine,
   reopenSession,
@@ -210,6 +212,15 @@ const EVERY_WRITE: [string, () => Promise<{ outcome: string }>][] = [
     "createFromBankLine",
     () =>
       createFromBankLine({ sessionId, bankLineId: "line-1", actorUserId: actor, values: createValues }),
+  ],
+  [
+    "confirmSuggestions",
+    () =>
+      confirmSuggestions({
+        sessionId,
+        pairs: [{ bankLineId: "line-1", transactionId: "txn-1" }],
+        actorUserId: actor,
+      }),
   ],
   ["closeSession", () => closeSession({ sessionId, actorUserId: actor })],
   ["reopenSession", () => reopenSession({ sessionId, actorUserId: actor })],
@@ -630,5 +641,163 @@ describe("an older file does not count as the end-of-month upload", () => {
     expect(r).toMatchObject({ outcome: "applied", result: { olderFile: false } });
     expect(sessionUpdate()).toMatchObject({ csvFilename: "a.csv" });
     expect(sessionUpdate().uploadedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe("J1: judgeMatch refusal order", () => {
+  const base = {
+    lineAmountCents: 5_000,
+    lineMatchIds: [] as string[],
+    transactionIds: ["txn-1"],
+    locked: [entry()],
+    matchedElsewhere: [] as string[],
+    accountId: "account-1",
+  };
+  const bad = entry({ status: "voided", bankAccountId: "other", reconciled: true, amountCents: 1 });
+
+  it.each([
+    ["already_matched", { lineMatchIds: ["x"], locked: [] }],
+    ["transactions_missing", { locked: [], matchedElsewhere: ["txn-1"] }],
+    ["transaction_not_posted", { locked: [bad] }],
+    ["transaction_account_mismatch", { locked: [{ ...bad, status: "posted" }] }],
+    [
+      "transaction_reconciled",
+      { locked: [{ ...bad, status: "posted", bankAccountId: "account-1" }] },
+    ],
+    ["transaction_matched_elsewhere", { matchedElsewhere: ["txn-1"], lineAmountCents: 1 }],
+    ["sum_mismatch", { lineAmountCents: 1 }],
+  ])("%s", (outcome, over) => {
+    expect(judgeMatch({ ...base, ...over })?.outcome).toBe(outcome);
+  });
+
+  it("passes a legal match, ignoring other entries matched elsewhere", () => {
+    expect(judgeMatch({ ...base, matchedElsewhere: ["txn-9"] })).toBeNull();
+  });
+});
+
+describe("confirmSuggestions (DECISION-136)", () => {
+  const AMOUNTS = [5_000, 6_000, 7_000];
+  const pair = (n: number) => ({ bankLineId: `line-${n}`, transactionId: `txn-${n}` });
+  const line = (n: number) => ({ ...LINE, id: `line-${n}`, amountCents: AMOUNTS[n - 1] });
+  const book = (n: number, over: Record<string, unknown> = {}) =>
+    entry({
+      id: `txn-${n}`,
+      amountCents: AMOUNTS[n - 1],
+      txnDate: "2001-03-07",
+      checkNumber: null,
+      sweepLegTxnId: null,
+      sweepBatchSize: 0,
+      ...over,
+    });
+
+  type Stage = {
+    lines?: { line: Record<string, unknown>; matchedTransactionId: string | null }[];
+    locked?: unknown[];
+    entries?: unknown[];
+    matched?: string[];
+    inserted?: number[];
+  };
+  /** Clear pairs unless overridden. */
+  function stage(n: number, o: Stage = {}) {
+    const all = Array.from({ length: n }, (_, i) => i + 1);
+    const lines = o.lines ?? all.map((i) => ({ line: line(i), matchedTransactionId: null }));
+    session();
+    q("select", T, o.locked ?? all.map((i) => book(i)), o.entries ?? all.map((i) => book(i)));
+    q("select", L, lines, lines.filter((l) => !l.matchedTransactionId).map((l) => l.line));
+    q("select", M, (o.matched ?? []).map((transactionId) => ({ transactionId })));
+    q("insert", M, (o.inserted ?? all).map((i) => ({ transactionId: `txn-${i}` })));
+  }
+  const confirm = (...ns: number[]) =>
+    confirmSuggestions({ sessionId, pairs: ns.map(pair), actorUserId: actor });
+  const inserts = () => st.calls.filter((c) => c.op === "insert");
+  const result = async (...ns: number[]) => {
+    const r = await confirm(...ns);
+    if (r.outcome !== "confirmed") throw new Error(r.outcome);
+    return r.result;
+  };
+
+  it.each([1, 3])("C1: %i pairs, one ordered entry lock first and one insert", async (n) => {
+    const all = [1, 2, 3].slice(0, n);
+    stage(n);
+    expect((await result(...all)).matched).toEqual(all.map(pair));
+    expect(st.calls.map((c) => `${c.op}:${c.table}`)).toEqual([
+      `select:${S}`,
+      `select:${T}`,
+      `select:${L}`,
+      `select:${L}`,
+      `select:${T}`,
+      `select:${M}`,
+      `insert:${M}`,
+    ]);
+    expect(st.calls[1]).toMatchObject({ lock: "update", ordered: true });
+    expect(st.calls.filter((c) => c.lock)).toHaveLength(2);
+    expect(params(st.calls[1])).toEqual([...all.map((i) => `txn-${i}`), "account-1"]);
+    expect(inserts()[0].conflictClause).toBe(true);
+    expect(inserts()[0].values).toEqual(
+      all.map((i) => ({ sessionId, ...pair(i), createdByUserId: actor })),
+    );
+  });
+
+  it("C2: one stale pair among three is skipped and the rest are matched", async () => {
+    stage(3, {
+      locked: [book(1), book(2, { reconciled: true }), book(3)],
+      entries: [book(1), book(3)],
+      inserted: [1, 3],
+    });
+    expect(await result(1, 2, 3)).toEqual({
+      matched: [pair(1), pair(3)],
+      skipped: [{ ...pair(2), reason: "entry_unavailable" }],
+    });
+  });
+
+  it("C3: a repeat post reports already_this_pair and inserts nothing", async () => {
+    stage(1, {
+      lines: [{ line: line(1), matchedTransactionId: "txn-1" }],
+      entries: [],
+      matched: ["txn-1"],
+    });
+    expect(await result(1)).toEqual({
+      matched: [],
+      skipped: [{ ...pair(1), reason: "already_this_pair" }],
+    });
+    expect(inserts()).toHaveLength(0);
+  });
+
+  const unmatchedLine = { line: line(1), matchedTransactionId: null };
+  it.each<[string, string, Stage]>([
+    ["row_gone", "the row was removed", { lines: [] }],
+    [
+      "row_already_matched",
+      "the row took another entry",
+      { lines: [{ line: line(1), matchedTransactionId: "txn-9" }] },
+    ],
+    ["entry_unavailable", "missing or moved", { locked: [], entries: [] }],
+    ["entry_unavailable", "reconciled", { locked: [book(1, { reconciled: true })], entries: [] }],
+    ["entry_unavailable", "voided", { locked: [book(1, { status: "voided" })], entries: [] }],
+    ["entry_unavailable", "matched elsewhere", { matched: ["txn-1"], entries: [] }],
+    ["entry_unavailable", "amount changed", { locked: [book(1, { amountCents: 1 })] }],
+    [
+      "no_longer_clear",
+      "a second entry appeared",
+      { lines: [unmatchedLine], entries: [book(1), book(1, { id: "txn-new" })] },
+    ],
+  ])("C4: %s when %s", async (reason, _why, o) => {
+    stage(1, o);
+    expect(await result(1)).toEqual({ matched: [], skipped: [{ ...pair(1), reason }] });
+    expect(inserts()).toHaveLength(0);
+  });
+
+  it("C5: a pair the insert does not return is entry_unavailable", async () => {
+    stage(2, { inserted: [2] });
+    expect(await result(1, 2)).toEqual({
+      matched: [pair(2)],
+      skipped: [{ ...pair(1), reason: "entry_unavailable" }],
+    });
+  });
+
+  it("C6: a suggestion that was not sent is not inserted", async () => {
+    stage(2, { locked: [book(1)], inserted: [1] });
+    await result(1);
+    expect(inserts()[0].values).toEqual([expect.objectContaining(pair(1))]);
   });
 });

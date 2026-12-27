@@ -35,8 +35,11 @@ import {
   type LedgerBankLine,
   type LedgerReconciliationMatch,
 } from "@/lib/db/schema";
-import { eq, and, isNull, inArray, desc, asc, sql } from "drizzle-orm";
+import { eq, and, isNull, inArray, desc, asc, gte, sql, type SQL } from "drizzle-orm";
 import type { ExistingSessionPeriod, OutOfPeriodStatus } from "@/lib/reconciliation";
+import { sweepCopyCount } from "@/lib/ledger-sweep-link";
+import type { PrefillHistoryRow } from "@/lib/reconciliation-prefill";
+import type { SuggestRow } from "@/lib/reconciliation-suggest";
 
 /** `db` or a transaction handle. Reads inside a locked write MUST pass `tx`. */
 type ReadExecutor = Pick<typeof db, "select">;
@@ -327,6 +330,12 @@ export type CandidateTransactionRow = {
   sweepLegTxnId: string | null;
 };
 
+/** A candidate plus the size of its sweep batch (all copies, matched or not). */
+export type CandidateForMatching = CandidateTransactionRow & {
+  /** 0 when the row is not a sweep copy. */
+  sweepBatchSize: number;
+};
+
 /**
  * Candidate posted transactions for manual matching against a bank line:
  * `bankAccountId` matches this session's account, `reconciled = false`, and
@@ -338,8 +347,9 @@ export type CandidateTransactionRow = {
  */
 export async function getCandidateTransactionsForMatching(
   bankAccountId: string,
-): Promise<CandidateTransactionRow[]> {
-  const rows = await db
+  executor: ReadExecutor = db,
+): Promise<CandidateForMatching[]> {
+  const rows = await executor
     .select({
       id: ledgerTransactions.id,
       txnDate: ledgerTransactions.txnDate,
@@ -350,6 +360,11 @@ export async function getCandidateTransactionsForMatching(
       checkNumber: ledgerTransactions.checkNumber,
       paymentMethod: ledgerTransactions.paymentMethod,
       sweepLegTxnId: ledgerTransactions.sweepLegTxnId,
+      // The outer column is hand-qualified on purpose: unqualified it would bind
+      // to the subquery's own alias and count every copy in the ledger.
+      sweepBatchSize: sweepCopyCount(
+        sql`"ledger_transactions"."sweep_leg_txn_id"`,
+      ) as SQL<number>,
     })
     .from(ledgerTransactions)
     .leftJoin(
@@ -416,6 +431,79 @@ export async function getMatchedTransactionsForSession(
     )
     .where(eq(ledgerReconciliationMatches.sessionId, sessionId));
   return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Suggested matches and prefill (DECISION-136)
+// ---------------------------------------------------------------------------
+
+/** In-period rows of every session on the account that have no match row. */
+export async function getUnmatchedRowsForAccount(
+  bankAccountId: string,
+  executor: ReadExecutor = db,
+): Promise<SuggestRow[]> {
+  return executor
+    .select({
+      id: ledgerBankLines.id,
+      sessionId: ledgerBankLines.sessionId,
+      postingDate: ledgerBankLines.postingDate,
+      amountCents: ledgerBankLines.amountCents,
+      checkOrSlipNumber: ledgerBankLines.checkOrSlipNumber,
+      inStatementPeriod: ledgerBankLines.inStatementPeriod,
+      notInLatest: ledgerBankLines.notInLatest,
+    })
+    .from(ledgerBankLines)
+    .leftJoin(
+      ledgerReconciliationMatches,
+      eq(ledgerReconciliationMatches.bankLineId, ledgerBankLines.id),
+    )
+    .where(
+      and(
+        eq(ledgerBankLines.bankAccountId, bankAccountId),
+        eq(ledgerBankLines.inStatementPeriod, true),
+        isNull(ledgerReconciliationMatches.id),
+      ),
+    );
+}
+
+/**
+ * One row per (matched in-period bank row, matched entry) on the account since
+ * `since`. Bounded by date, never LIMIT, and nothing about the entry is filtered
+ * here: either could make a two-entry match look like a one-entry match.
+ */
+export async function getPrefillHistory(
+  bankAccountId: string,
+  since: string,
+): Promise<PrefillHistoryRow[]> {
+  return db
+    .select({
+      bankLineId: ledgerBankLines.id,
+      postingDate: ledgerBankLines.postingDate,
+      amountCents: ledgerBankLines.amountCents,
+      description: ledgerBankLines.description,
+      rawType: ledgerBankLines.rawType,
+      matchedAt: ledgerReconciliationMatches.createdAt,
+      fundId: ledgerTransactions.fundId,
+      categoryId: ledgerTransactions.categoryId,
+      transferGroupId: ledgerTransactions.transferGroupId,
+      sweepLegTxnId: ledgerTransactions.sweepLegTxnId,
+    })
+    .from(ledgerBankLines)
+    .innerJoin(
+      ledgerReconciliationMatches,
+      eq(ledgerReconciliationMatches.bankLineId, ledgerBankLines.id),
+    )
+    .innerJoin(
+      ledgerTransactions,
+      eq(ledgerTransactions.id, ledgerReconciliationMatches.transactionId),
+    )
+    .where(
+      and(
+        eq(ledgerBankLines.bankAccountId, bankAccountId),
+        eq(ledgerBankLines.inStatementPeriod, true),
+        gte(ledgerBankLines.postingDate, since),
+      ),
+    );
 }
 
 // ---------------------------------------------------------------------------

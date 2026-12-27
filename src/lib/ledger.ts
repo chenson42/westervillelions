@@ -2517,6 +2517,24 @@ export function normalizeCheckNumber(v: unknown): { value: string | null } | { e
 }
 
 /**
+ * Compare key for a check number: trimmed, lower-cased, leading zeros stripped;
+ * null when nothing is left. A comparison key only, not the input normalizer
+ * (normalizeCheckNumber is unchanged).
+ */
+export function checkNumberKey(v: string | null | undefined): string | null {
+  return v?.trim().toLowerCase().replace(/^0+/, "") || null;
+}
+
+/** True only when both have a key and the keys are equal. */
+export function checkNumbersMatch(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const x = checkNumberKey(a);
+  return x !== null && x === checkNumberKey(b);
+}
+
+/**
  * Payment methods a reimbursement can be paid by. B-13 (the all-methods list)
  * stays open; this is only the reimbursement subset, shared by the pay route,
  * the correct route and both dialogs.

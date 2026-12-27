@@ -1,5 +1,5 @@
 /**
- * Pure rules for the duplicate guard in the create-from-bank-line dialog
+ * Pure rules for the create-from-bank-line dialog: the duplicate guard
  * (B-108 / DECISION-114, T41). A paid reimbursement of the same amount may
  * already record the payment; creating a new entry would count it twice.
  */
@@ -97,4 +97,19 @@ export function pickerHintText(
   return `A paid reimbursement of ${dollars}${
     candidate.party ? ` to ${candidate.party}` : ""
   } has no bank account, so it is not in this list.`;
+}
+
+// Prefilled fund and category (DECISION-136).
+
+/** A field says it was prefilled only while it still holds that value, untouched. */
+export function showPrefillNote(
+  current: string,
+  prefilled: string | null | undefined,
+  touched: boolean,
+): boolean {
+  return !touched && Boolean(prefilled) && current === prefilled;
+}
+
+export function prefillNoteText(date: string): string {
+  return `Prefilled from a similar bank row on ${date}. Change it if it is wrong.`;
 }

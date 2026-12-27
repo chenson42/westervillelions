@@ -39,6 +39,7 @@ was deleted on the strength of this review alone.
 - B-111 — Treasurer permission baseline: bind or split `ledger.manage`, fix two gating mismatches.
 
 **Soon**
+- B-248 — Create transaction: warn when the row already has an unmatched entry of the same amount
 - B-242 — Refuse edits and deletion of a transaction matched in an open reconciliation session
 - B-210 — Santa's Workshop: copy scenes into another session (and an "Include the scenes" checkbox on Clone session) — before Dec 14 (shipped v1.102.0)
 - B-211 — Santa's Workshop: storybook PDF of the collage storyline ("Save as PDF" print route) — target Dec 11, hard stop Dec 16 (shipped v1.102.0)
@@ -138,6 +139,10 @@ was deleted on the strength of this review alone.
 - B-162 — The Approvals page offers Approve and Reject by an expense-leg-only recorder check
 
 **Later**
+- B-249 — Suggested matches: rows of a month with no session are not counted as rivals
+- B-250 — Suggested matches: let an exact check number outrank a numberless row
+- B-251 — Page-wide `overflow-x` in `globals.css` stops sticky positioning
+- B-252 — Suggested matches polish: keyboard focus after a partial confirm; same-day order
 - B-241 — Move a match to a replacement bank row in one step
 - B-243 — One upload feeds every open reconciliation session
 - B-244 — Upload history and a new-since-last-upload marker
@@ -478,6 +483,9 @@ was deleted on the strength of this review alone.
 ---
 
 ## Soon
+
+- [ ] **B-248 — Create transaction: warn when the row already has an unmatched entry of the same amount.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-smarter-reconciliation-matching.md`, Phase 1; medium) When the bank row already has an unmatched entry of the same amount (including a suggested pair), say so in the dialog before the treasurer records a second one. Today only paid reimbursements are warned about.
 
 - [ ] **B-242 — Refuse amount or flow edits and deletion of a transaction matched in an open reconciliation session.**
   (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; priority: should-do)
@@ -1497,6 +1505,18 @@ was deleted on the strength of this review alone.
 
 ## Later
 
+- [ ] **B-249 — Suggested matches do not count rows of a month that has no session yet.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-smarter-reconciliation-matching.md`; low) Next month's rows in a download are stored as out of period, so an entry meant for one of them can be suggested for this month's row of the same amount. The 30/3 pre-tick limits it. Unmeasured.
+
+- [ ] **B-250 — Let an exact check number outrank a numberless row of the same amount.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-smarter-reconciliation-matching.md`; low) Under the strict rule a card or fee row of the same amount stops a check row's exact-number entry from being suggested; the treasurer matches it by hand. Do only if the replay or live use shows it happens. Unmeasured.
+
+- [ ] **B-251 — `overflow-x` on `html` and `body` stops `position: sticky` against the window.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-smarter-reconciliation-matching.md`; low) Consider `overflow-x: clip` on `body`, and check every page.
+
+- [ ] **B-252 — Suggested matches polish.**
+  (added 2026-12-25 from `docs/work-log/2026-12-25-smarter-reconciliation-matching.md`; low) (a) After a confirm that leaves pairs in the panel, or a failed confirm, move keyboard focus to the panel heading or the result. (b) Order same-day pairs like the bank table (`joinSuggestions` by `bankLines`).
+
 - [ ] **B-241 — Move a match from a replaced bank row to its replacement in one step.**
   (added 2026-12-25 from `docs/work-log/2026-12-25-month-long-reconciliation.md`; low) Today: Remove the flagged row, then match again. Matters mostly for batch matches.
 
@@ -2079,6 +2099,7 @@ was deleted on the strength of this review alone.
   of candidate rows (e.g. same payment method, adjacent dates, summing near
   the bank line's amount) instead of requiring the treasurer to hand-pick
   every row.
+  (Annotated 2026-12-25, DECISION-136: single-entry suggestions with a confirm step are being built in `docs/work-log/2026-12-25-smarter-reconciliation-matching.md`. Several-entry suggestions stay here and open: only 1 of 9 past combined deposits had a single possible combination.)
 
 - [ ] **B-24 — Unmatch's `<ConfirmDialog>` uses `destructive` (red) styling
   despite being a fully reversible action.**

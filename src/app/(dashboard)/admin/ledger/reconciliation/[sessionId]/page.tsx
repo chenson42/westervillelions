@@ -11,7 +11,11 @@ import {
   getMatchedTransactionsForSession,
   getOutOfPeriodStatuses,
   getReconciliationSessions,
+  getUnmatchedRowsForAccount,
+  getPrefillHistory,
 } from "@/lib/reconciliation-queries";
+import { suggestMatches } from "@/lib/reconciliation-suggest";
+import { planPrefills, prefillSince } from "@/lib/reconciliation-prefill";
 import {
   checkBankBalance,
   computeTieOut,
@@ -77,6 +81,9 @@ export default async function ReconciliationSessionDetailPage({
   const reconSession = await getReconciliationSessionById(sessionId);
   if (!reconSession) notFound();
 
+  // Suggestions and prefill are read and sent only to someone who can act on them.
+  const canSuggest = reconSession.status === "open" && canRecord;
+
   const [
     bankLines,
     candidateTransactions,
@@ -87,6 +94,8 @@ export default async function ReconciliationSessionDetailPage({
     outOfPeriodStatuses,
     accountSessions,
     bankAccounts,
+    unmatchedRows,
+    prefillHistory,
   ] = await Promise.all([
       getBankLinesForSession(sessionId),
       getCandidateTransactionsForMatching(reconSession.bankAccountId),
@@ -97,7 +106,25 @@ export default async function ReconciliationSessionDetailPage({
       getOutOfPeriodStatuses(sessionId, reconSession.bankAccountId),
       getReconciliationSessions({ bankAccountId: reconSession.bankAccountId }),
       getBankAccounts(reconSession.entityId),
+      canSuggest ? getUnmatchedRowsForAccount(reconSession.bankAccountId) : Promise.resolve([]),
+      // A form default only: a failed read never fails the page.
+      canSuggest
+        ? getPrefillHistory(
+            reconSession.bankAccountId,
+            prefillSince(reconSession.statementPeriodStart),
+          ).catch((error) => {
+            console.error("Error reading prefill history:", error);
+            return [];
+          })
+        : Promise.resolve([]),
     ]);
+
+  const suggestions = canSuggest
+    ? suggestMatches({ sessionId, rows: unmatchedRows, entries: candidateTransactions })
+    : [];
+  const prefills = canSuggest
+    ? planPrefills({ targets: bankLines, history: prefillHistory, funds, categories })
+    : {};
 
   const tieOut = computeTieOut({
     openingBalanceCents: reconSession.openingBalanceCents,
@@ -224,6 +251,8 @@ export default async function ReconciliationSessionDetailPage({
         outOfPeriodStatuses={outOfPeriodStatuses}
         canRemove={isOpen && canRecord && !reopenedLocked}
         mismatchLineIds={isOpen ? linesWithEntriesMismatch(bankLines, matchedTransactions) : []}
+        suggestions={suggestions}
+        prefills={prefills}
       />
 
       <ReconciliationOutstandingPanel

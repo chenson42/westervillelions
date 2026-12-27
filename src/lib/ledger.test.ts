@@ -14,6 +14,8 @@ import {
   REIMBURSEMENT_PAYMENT_METHODS,
   REIMBURSEMENT_PAYMENT_METHOD_LABELS,
   normalizeCheckNumber,
+  checkNumberKey,
+  checkNumbersMatch,
   bankAccountLabel,
   pickDefaultBankAccount,
   parseIsoDate,
@@ -3264,5 +3266,26 @@ describe("bankAccountLabel", () => {
   it("prints just the name when the last four is null or empty", () => {
     expect(bankAccountLabel({ name: "Club Checking", last4: null })).toBe("Club Checking");
     expect(bankAccountLabel({ name: "Club Checking", last4: "" })).toBe("Club Checking");
+  });
+});
+
+describe("checkNumberKey (DECISION-136)", () => {
+  it.each([
+    ["  101 ", "101"],
+    ["AB12", "ab12"],
+    ["000101", "101"],
+    ["000", null],
+    ["   ", null],
+    [null, null],
+    [undefined, null],
+  ])("%s gives %s", (input, key) => {
+    expect(checkNumberKey(input)).toBe(key);
+  });
+
+  it("matches across leading zeros and never matches two blanks", () => {
+    expect(checkNumbersMatch("0101", "101")).toBe(true);
+    expect(checkNumbersMatch("101", "102")).toBe(false);
+    expect(checkNumbersMatch(null, null)).toBe(false);
+    expect(checkNumbersMatch("0", "0")).toBe(false);
   });
 });

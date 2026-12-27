@@ -14,6 +14,8 @@
  *
  * A plain `return` inside db.transaction COMMITS. Every refusal below is
  * returned before the first write; the one that can follow a write throws.
+ * (confirmSuggestions reports skipped pairs beside the ones it did write: that
+ * partial success is meant to commit.)
  */
 
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -31,19 +33,26 @@ import {
   formatBankDollars,
   isRemovableLine,
   type CloseBlocker,
+  type ConfirmSkipReason,
+  type ConfirmSuggestionsResponse,
   type ParsedChaseRow,
   type SaveBalancesBody,
   type SaveBalancesResponse,
+  type SuggestionPair,
   type UploadResponse,
   type WrongAccountReason,
 } from "@/lib/reconciliation";
 import { closeBlockers } from "@/lib/reconciliation-close";
 import {
   getBankLinesForSession,
+  getCandidateTransactionsForMatching,
   getLaterClosedSessionForAccount,
   getMatchedTransactionsForSession,
+  getUnmatchedRowsForAccount,
+  listMatchedTransactionIds,
   type BlockingSession,
 } from "@/lib/reconciliation-queries";
+import { suggestMatches } from "@/lib/reconciliation-suggest";
 import { planUpload, suspectWrongAccount } from "@/lib/reconciliation-upload";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -369,6 +378,90 @@ export type MatchBankLineOutcome =
   | { outcome: "sum_mismatch"; selectedSumCents: number; bankLineAmountCents: number }
   | { outcome: "matched"; matches: { id: string; transactionId: string }[] };
 
+/** The entry columns judged under lock. */
+export type LockedEntry = {
+  id: string;
+  status: string;
+  bankAccountId: string | null;
+  reconciled: boolean;
+  flow: string;
+  amountCents: number;
+};
+
+const LOCKED_ENTRY = {
+  id: T.id,
+  status: T.status,
+  bankAccountId: T.bankAccountId,
+  reconciled: T.reconciled,
+  flow: T.flow,
+  amountCents: T.amountCents,
+};
+
+export type MatchRefusal = Extract<
+  MatchBankLineOutcome,
+  {
+    outcome:
+      | "already_matched"
+      | "transactions_missing"
+      | "transaction_not_posted"
+      | "transaction_account_mismatch"
+      | "transaction_reconciled"
+      | "transaction_matched_elsewhere"
+      | "sum_mismatch";
+  }
+>;
+
+/**
+ * Is this match still legal? The one check behind manual matching and the
+ * suggestion confirm. `locked` and the two id lists must have been read after
+ * the entry locks.
+ */
+export function judgeMatch(input: {
+  lineAmountCents: number;
+  lineMatchIds: readonly string[];
+  transactionIds: readonly string[];
+  locked: readonly LockedEntry[];
+  /** Any matched entry ids; only those in `transactionIds` count. */
+  matchedElsewhere: readonly string[];
+  accountId: string;
+}): MatchRefusal | null {
+  const { lineAmountCents, transactionIds, accountId } = input;
+  if (input.lineMatchIds.length > 0) return { outcome: "already_matched" };
+
+  const byId = new Map(input.locked.map((t) => [t.id, t]));
+  const missing = transactionIds.filter((id) => !byId.has(id));
+  if (missing.length > 0) return { outcome: "transactions_missing", transactionIds: missing };
+
+  const entries = transactionIds.map((id) => byId.get(id)!);
+  const failing = (bad: (t: LockedEntry) => boolean) => entries.filter(bad).map((t) => t.id);
+
+  const notPosted = failing((t) => t.status !== "posted");
+  if (notPosted.length > 0) {
+    return { outcome: "transaction_not_posted", transactionIds: notPosted };
+  }
+  const moved = failing((t) => t.bankAccountId !== accountId);
+  if (moved.length > 0) {
+    return { outcome: "transaction_account_mismatch", transactionIds: moved };
+  }
+  const reconciled = failing((t) => t.reconciled);
+  if (reconciled.length > 0) {
+    return { outcome: "transaction_reconciled", transactionIds: reconciled };
+  }
+  const elsewhere = input.matchedElsewhere.filter((id) => transactionIds.includes(id));
+  if (elsewhere.length > 0) {
+    return { outcome: "transaction_matched_elsewhere", transactionIds: elsewhere };
+  }
+
+  const selectedSumCents = entries.reduce(
+    (sum, t) => sum + (t.flow === "expense" ? -t.amountCents : t.amountCents),
+    0,
+  );
+  if (selectedSumCents !== lineAmountCents) {
+    return { outcome: "sum_mismatch", selectedSumCents, bankLineAmountCents: lineAmountCents };
+  }
+  return null;
+}
+
 /** Matches one bank row to a set of entries (distinct ids) that sum to it. */
 export async function matchBankLine(input: {
   sessionId: string;
@@ -387,65 +480,26 @@ export async function matchBankLine(input: {
       // Lock the entries, then judge them on the locked values (B-105): a
       // concurrent move or edit has committed by the time this returns.
       const locked = await tx
-        .select({
-          id: T.id,
-          status: T.status,
-          bankAccountId: T.bankAccountId,
-          reconciled: T.reconciled,
-          flow: T.flow,
-          amountCents: T.amountCents,
-        })
+        .select(LOCKED_ENTRY)
         .from(T)
         .where(inArray(T.id, transactionIds))
         .orderBy(asc(T.id))
         .for("update");
 
-      if ((await readLineMatches(tx, bankLineId)).length > 0) {
-        return { outcome: "already_matched" };
-      }
-
-      const byId = new Map(locked.map((t) => [t.id, t]));
-      const missing = transactionIds.filter((id) => !byId.has(id));
-      if (missing.length > 0) return { outcome: "transactions_missing", transactionIds: missing };
-
-      const entries = transactionIds.map((id) => byId.get(id)!);
-      const failing = (bad: (t: (typeof entries)[number]) => boolean) =>
-        entries.filter(bad).map((t) => t.id);
-
-      const notPosted = failing((t) => t.status !== "posted");
-      if (notPosted.length > 0) {
-        return { outcome: "transaction_not_posted", transactionIds: notPosted };
-      }
-      const moved = failing((t) => t.bankAccountId !== session.bankAccountId);
-      if (moved.length > 0) {
-        return { outcome: "transaction_account_mismatch", transactionIds: moved };
-      }
-      const reconciled = failing((t) => t.reconciled);
-      if (reconciled.length > 0) {
-        return { outcome: "transaction_reconciled", transactionIds: reconciled };
-      }
+      const lineMatches = await readLineMatches(tx, bankLineId);
       const elsewhere = await tx
         .select({ transactionId: M.transactionId })
         .from(M)
         .where(inArray(M.transactionId, transactionIds));
-      if (elsewhere.length > 0) {
-        return {
-          outcome: "transaction_matched_elsewhere",
-          transactionIds: elsewhere.map((m) => m.transactionId),
-        };
-      }
-
-      const selectedSumCents = entries.reduce(
-        (sum, t) => sum + (t.flow === "expense" ? -t.amountCents : t.amountCents),
-        0,
-      );
-      if (selectedSumCents !== line.amountCents) {
-        return {
-          outcome: "sum_mismatch",
-          selectedSumCents,
-          bankLineAmountCents: line.amountCents,
-        };
-      }
+      const refusal = judgeMatch({
+        lineAmountCents: line.amountCents,
+        lineMatchIds: lineMatches.map((m) => m.transactionId),
+        transactionIds,
+        locked,
+        matchedElsewhere: elsewhere.map((m) => m.transactionId),
+        accountId: session.bankAccountId,
+      });
+      if (refusal) return refusal;
 
       const matches = await tx
         .insert(M)
@@ -467,6 +521,115 @@ export async function matchBankLine(input: {
     }
     throw err;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Confirm suggested matches (DECISION-136)
+// ---------------------------------------------------------------------------
+
+export type ConfirmSuggestionsOutcome =
+  | OpenOutcome
+  | { outcome: "confirmed"; result: ConfirmSuggestionsResponse };
+
+function skipReasonFor(refusal: MatchRefusal): ConfirmSkipReason {
+  switch (refusal.outcome) {
+    case "already_matched":
+      return "row_already_matched";
+    case "transactions_missing":
+    case "transaction_not_posted":
+    case "transaction_account_mismatch":
+    case "transaction_reconciled":
+    case "transaction_matched_elsewhere":
+    case "sum_mismatch":
+      return "entry_unavailable";
+    default: {
+      const _exhaustive: never = refusal;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * Matches the pairs the treasurer ticked that are STILL suggested. The list is
+ * recomputed once, under the locks and before any insert; nothing is added to or
+ * substituted for what was sent. Other sessions' rows are read, never locked.
+ * The statement count does not depend on the number of pairs.
+ */
+export async function confirmSuggestions(input: {
+  sessionId: string;
+  /** Already validated: no bank line or entry repeated. */
+  pairs: readonly SuggestionPair[];
+  actorUserId: string;
+}): Promise<ConfirmSuggestionsOutcome> {
+  const { sessionId, pairs, actorUserId } = input;
+  const namedIds = pairs.map((p) => p.transactionId);
+  const key = (p: SuggestionPair) => `${p.bankLineId}:${p.transactionId}`;
+
+  return onOpenSession<ConfirmSuggestionsOutcome>(sessionId, async (tx, session) => {
+    const accountId = session.bankAccountId;
+    // Every named entry in ONE ordered lock, never pair by pair.
+    const locked = await tx
+      .select(LOCKED_ENTRY)
+      .from(T)
+      .where(and(inArray(T.id, namedIds), eq(T.bankAccountId, accountId)))
+      .orderBy(asc(T.id))
+      .for("update");
+
+    // Read after the locks, through tx.
+    const lines = await getBankLinesForSession(sessionId, tx);
+    const rows = await getUnmatchedRowsForAccount(accountId, tx);
+    const entries = await getCandidateTransactionsForMatching(accountId, tx);
+    const matchedElsewhere = [...(await listMatchedTransactionIds(tx, namedIds))];
+
+    const stillSuggested = new Set(suggestMatches({ sessionId, rows, entries }).map(key));
+    const lineById = new Map(lines.map((l) => [l.id, l]));
+
+    const judge = (pair: SuggestionPair): ConfirmSkipReason | null => {
+      const line = lineById.get(pair.bankLineId);
+      if (!line) return "row_gone";
+      const ids = line.matchedTransactionIds;
+      if (ids.length === 1 && ids[0] === pair.transactionId) return "already_this_pair";
+      const refusal = judgeMatch({
+        lineAmountCents: line.amountCents,
+        lineMatchIds: ids,
+        transactionIds: [pair.transactionId],
+        locked,
+        matchedElsewhere,
+        accountId,
+      });
+      if (refusal) return skipReasonFor(refusal);
+      return stillSuggested.has(key(pair)) ? null : "no_longer_clear";
+    };
+
+    const judged = pairs.map((pair) => ({ pair, reason: judge(pair) }));
+    const survivors = judged.filter((j) => j.reason === null).map((j) => j.pair);
+
+    // The entry locks already keep other writers out; the conflict clause is the
+    // backstop that reports a loss instead of aborting the whole batch.
+    const inserted =
+      survivors.length === 0
+        ? []
+        : await tx
+            .insert(M)
+            .values(
+              survivors.map((p) => ({
+                sessionId,
+                bankLineId: p.bankLineId,
+                transactionId: p.transactionId,
+                createdByUserId: actorUserId,
+              })),
+            )
+            .onConflictDoNothing({ target: M.transactionId })
+            .returning({ transactionId: M.transactionId });
+    const insertedIds = new Set(inserted.map((r) => r.transactionId));
+
+    const result: ConfirmSuggestionsResponse = { matched: [], skipped: [] };
+    for (const { pair, reason } of judged) {
+      if (reason === null && insertedIds.has(pair.transactionId)) result.matched.push(pair);
+      else result.skipped.push({ ...pair, reason: reason ?? "entry_unavailable" });
+    }
+    return { outcome: "confirmed", result };
+  });
 }
 
 export type UnmatchOutcome =

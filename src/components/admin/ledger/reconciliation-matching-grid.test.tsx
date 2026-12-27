@@ -14,7 +14,7 @@ import ReconciliationMatchingGrid, {
   OutOfPeriodBadge,
   removeRowDescription,
 } from "./reconciliation-matching-grid";
-import type { BankLineWithMatch } from "@/lib/reconciliation-queries";
+import type { BankLineWithMatch, CandidateTransactionRow } from "@/lib/reconciliation-queries";
 
 const line = (over: Partial<BankLineWithMatch>) =>
   ({
@@ -31,13 +31,13 @@ const line = (over: Partial<BankLineWithMatch>) =>
 
 function render(
   over: Partial<BankLineWithMatch>,
-  props: { canRemove?: boolean; mismatch?: boolean; canRecord?: boolean } = {},
+  props: { canRemove?: boolean; mismatch?: boolean; canRecord?: boolean; suggest?: boolean } = {},
 ) {
   return renderToStaticMarkup(
     <ReconciliationMatchingGrid
       sessionId="s1"
       bankLines={[line(over)]}
-      candidateTransactions={[]}
+      candidateTransactions={props.suggest ? [entry] : []}
       matchedTransactions={[]}
       funds={[]}
       categories={[]}
@@ -47,9 +47,28 @@ function render(
       outOfPeriodStatuses={{}}
       canRemove={props.canRemove ?? true}
       mismatchLineIds={props.mismatch ? ["l1"] : []}
+      suggestions={props.suggest ? [suggestion] : []}
+      prefills={{}}
     />,
   );
 }
+const entry = {
+  id: "t1",
+  txnDate: "2001-03-07",
+  flow: "income",
+  amountCents: 2500,
+  party: "Test payer",
+  memo: null,
+  checkNumber: null,
+  paymentMethod: null,
+} as unknown as CandidateTransactionRow;
+const suggestion = {
+  bankLineId: "l1",
+  transactionId: "t1",
+  basis: "amount" as const,
+  daysBefore: 1,
+  preTicked: true,
+};
 const removeButton = 'aria-label="Remove the Mar 8 row for $25.00"';
 
 describe("ReconciliationMatchingGrid", () => {
@@ -76,6 +95,12 @@ describe("ReconciliationMatchingGrid", () => {
     const msg = "Entries no longer add up to this row; unmatch and match again";
     expect(render({ matchedTransactionIds: ["t1"] }, { mismatch: true })).toContain(msg);
     expect(render({})).not.toContain(msg);
+  });
+  it("shows the suggestions panel only with a suggestion and only to someone who can act", () => {
+    expect(render({}, { suggest: true })).toContain("Suggested matches (1)");
+    expect(render({}, { suggest: true })).toContain("Unmatched");
+    expect(render({})).not.toContain("Suggested matches");
+    expect(render({}, { suggest: true, canRecord: false })).not.toContain("Suggested matches");
   });
   it("empty state", () => {
     expect(render({ inStatementPeriod: false })).toContain(

@@ -28,6 +28,28 @@ Both kinds live in this single file, newest first. Numbers are assigned in order
 
 ---
 
+## DECISION-136: Suggested matches are computed on read, confirmed by the treasurer, and re-derived under lock
+
+**Status:** Resolved (2026-12-25, after Phase 6)
+**Date:** 2026-12-25
+**Design:** `docs/work-log/2026-12-25-smarter-reconciliation-matching.md` (Phases 1 to 3).
+
+**Decision:**
+1. A suggestion is never stored and never applied without a press of the button. One pure function (`suggestMatches`, `reconciliation-suggest.ts`) produces the list for the page and again for the confirm write.
+2. A pair is suggested only when the row has one candidate entry and that entry is compatible with no other unmatched row on the account, in any session. Window: entry dated 180 days before to 10 days after the bank row; pre-ticked only within 30 before and 3 after, or on a matching check number. A debit never takes an entry carrying a different check number.
+3. A sweep copy is suggested only when its batch holds exactly one copy in total (`sweepBatchSize`, a correlated column on the existing candidate query), and a row equal to the total of two or more unmatched copies of one batch is never suggested.
+4. The confirm write takes the session lock, then every named entry by ascending id, recomputes once, and applies only pairs that are sent and still suggested. Stale pairs are skipped and reported; the rest are matched. It shares one match-legality check (`judgeMatch`) with manual matching. The client sends id pairs only, at most 200.
+5. Other sessions' rows are read without locks. Entry exclusivity rests on the entry locks and the unique `transaction_id`.
+6. Fund and category are prefilled from the newest earlier match of a row with the same letters-only description key, per account and direction, computed at page load, as a form default only. Check and deposit rows are excluded by the replay's test (`CHECK_PAID`, or a description starting CHECK or DEPOSIT).
+
+**Rationale:** Replayed through the shipped modules on 74 past rows (production reads, 2026-12-25; finished months, using today's entries): 41 suggested, all right, 40 of them ticked. With each row's real entry removed, another entry was offered once and never ticked. Prefill filled 36 of 74: category right 32, fund right 35. Re-deriving under lock is meant to stop a stale page matching something no longer clear. Storing nothing keeps the rule changeable without a migration.
+
+**Accepted residuals (unmeasured in live use):** "one entry fits" is not proof, so an unrecorded item can be offered an unrelated entry. A combined deposit that is not a sweep batch can be offered a single unrelated entry of the same total. A rival row committed by another session during a confirm is not seen. Rows of a month with no session are not rivals (B-249). Prefill repeats the last choice, including a wrong one.
+
+**Impact:** New `reconciliation-suggest.ts`, `reconciliation-prefill.ts`, `POST sessions/[sessionId]/confirm-suggestions`; `checkNumbersMatch()` moves to `ledger.ts` and ignores leading zeros (also used by the duplicate-reimbursement advisory). No migration, permission or dependency. B-23 stays open.
+
+---
+
 ## DECISION-135: A reconciliation session stays open all month, takes repeated additive uploads, and closes on one locked, shared list of conditions
 
 **Status:** Resolved (2026-12-25; promoted at Phase 6 after each sentence was re-read against the code and QA's Phase 5 results; items 2 to 5 and the residuals amended at that re-read). Amends DECISION-036 (one upload per session).

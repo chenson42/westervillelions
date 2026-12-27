@@ -399,7 +399,8 @@ test.describe("paid reimbursement: label, repair, match, lock", () => {
     await registerLineMatch(page, "bank line fill");
     const picker = dialog(page, "Match bank line");
     await expect(picker.getByRole("cell", { name: PARTY_FILL, exact: true })).toBeVisible();
-    await expect(picker.getByRole("cell", { name: CHECK_NUMBER, exact: true })).toBeVisible();
+    // The bank row carries this check number, so the picker says so (DECISION-136).
+    await expect(picker.getByRole("cell", { name: `${CHECK_NUMBER} Check # matches`, exact: true })).toBeVisible();
     await picker.getByRole("checkbox", { name: new RegExp(`Select ${PARTY_FILL}`) }).check();
     await picker.getByRole("button", { name: "Match selected" }).click();
     await expect(page.getByText(/Balanced\./)).toBeVisible({ timeout: 20_000 });

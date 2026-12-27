@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -23,6 +23,13 @@ import ReconciliationMatchPicker from "./reconciliation-match-picker";
 import ReconciliationCreateFromBankLineDialog from "./reconciliation-create-from-bank-line-dialog";
 import CorrectReimbursementDialog from "./correct-reimbursement-dialog";
 import type { CreateFromBankLineCandidate } from "@/lib/ledger-reimbursement-correction";
+import type { Suggestion } from "@/lib/reconciliation-suggest";
+import type { BankLinePrefill } from "@/lib/reconciliation-prefill";
+import ReconciliationSuggestionsPanel, {
+  ConfirmResultNotice,
+} from "./reconciliation-suggestions-panel";
+import { joinSuggestions } from "./reconciliation-suggestions-logic";
+import { useReconciliationSuggestions } from "./use-reconciliation-suggestions";
 
 function Badge({ tone, children }: { tone: "gray" | "amber" | "red"; children: React.ReactNode }) {
   const tones = {
@@ -108,6 +115,10 @@ interface ReconciliationMatchingGridProps {
   canRemove: boolean;
   /** Matched rows whose entries no longer add up to the row. */
   mismatchLineIds: string[];
+  /** Clear pairs to confirm (DECISION-136). Empty unless open and can record. */
+  suggestions: Suggestion[];
+  /** Bank line id → fund and category a new entry starts with. */
+  prefills: Record<string, BankLinePrefill>;
 }
 
 /**
@@ -141,6 +152,8 @@ export default function ReconciliationMatchingGrid({
   outOfPeriodStatuses,
   canRemove,
   mismatchLineIds,
+  suggestions,
+  prefills,
 }: ReconciliationMatchingGridProps) {
   const router = useRouter();
   const [matchPickerLine, setMatchPickerLine] = useState<BankLineWithMatch | null>(null);
@@ -152,9 +165,12 @@ export default function ReconciliationMatchingGrid({
     null,
   );
   const repairSavedRef = useRef(false);
-  const [unmatchTarget, setUnmatchTarget] = useState<{ matchId: string; label: string } | null>(
-    null,
-  );
+  const [unmatchTarget, setUnmatchTarget] = useState<{
+    matchId: string;
+    bankLineId: string;
+    transactionId: string;
+    label: string;
+  } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<BankLineWithMatch | null>(null);
   const [showOutOfPeriod, setShowOutOfPeriod] = useState(false);
   const [expandedLineIds, setExpandedLineIds] = useState<Set<string>>(new Set());
@@ -170,6 +186,19 @@ export default function ReconciliationMatchingGrid({
   }
 
   const canAct = isOpen && canRecord;
+
+  const suggestionRows = canAct
+    ? joinSuggestions(suggestions, bankLines, candidateTransactions)
+    : [];
+  const { choices, choose, confirm, busy, notice, dismissNotice, confirmedCleanly } =
+    useReconciliationSuggestions(sessionId, suggestionRows);
+  // A clean confirm that emptied the panel took the focused button with it.
+  const linesHeadingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (busy || !confirmedCleanly.current) return;
+    confirmedCleanly.current = false;
+    if (suggestionRows.length === 0) linesHeadingRef.current?.focus();
+  }, [busy, suggestionRows.length, confirmedCleanly]);
 
   function openPicker(line: BankLineWithMatch, query = "") {
     setMatchPickerQuery(query);
@@ -208,6 +237,8 @@ export default function ReconciliationMatchingGrid({
         throw new Error(data.error || "Failed to unmatch this transaction.");
       }
       toast.success("Unmatched.");
+      // If the pair is suggested again it comes back unticked, with a mark.
+      choose([unmatchTarget], "unmatched");
       router.refresh();
     } catch (err) {
       toast.error(
@@ -391,6 +422,8 @@ export default function ReconciliationMatchingGrid({
                                       onClick={() =>
                                         setUnmatchTarget({
                                           matchId: m.matchId,
+                                          bankLineId: line.id,
+                                          transactionId: m.id,
                                           label: `${formatCalendarDate(m.txnDate)} · ${
                                             m.party || m.memo || "this transaction"
                                           } (${formatDollars(signedAmount(m))})`,
@@ -419,122 +452,137 @@ export default function ReconciliationMatchingGrid({
   }
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h2 className="text-lg font-semibold text-gray-900 mb-3">
-          Bank lines (this statement period)
-        </h2>
-        {inPeriod.length === 0 ? (
-          <div className="bg-gray-50 rounded-2xl p-10 text-center text-gray-500">
-            {canAct ? "No bank rows yet. Upload your first download above." : "No bank rows yet."}
-          </div>
-        ) : (
-          renderTable(inPeriod)
-        )}
-      </div>
-
-      {outOfPeriod.length > 0 && (
+    <div>
+      <ConfirmResultNotice notice={notice} onDismiss={dismissNotice} />
+      <div className="space-y-4">
+        <ReconciliationSuggestionsPanel
+          rows={suggestionRows}
+          choices={choices}
+          busy={busy}
+          onChoose={choose}
+          onConfirm={confirm}
+        />
         <div>
-          <button
-            type="button"
-            onClick={() => setShowOutOfPeriod((v) => !v)}
-            className="flex items-center gap-1 text-sm font-semibold text-gray-600 hover:text-gray-900 transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded px-1 py-0.5"
-            aria-expanded={showOutOfPeriod}
+          <h2
+            ref={linesHeadingRef}
+            tabIndex={-1}
+            className="text-lg font-semibold text-gray-900 mb-3 rounded focus:outline-none focus:ring-2 focus:ring-lions-blue"
           >
-            <span aria-hidden="true">{showOutOfPeriod ? "▾" : "▸"}</span>
-            {showOutOfPeriod ? "Hide" : "Show"} {outOfPeriod.length} row
-            {outOfPeriod.length === 1 ? "" : "s"} outside this statement period
-          </button>
-          {showOutOfPeriod && (
-            <div className="mt-3">
-              <div className="mb-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
-                Your bank files include rows from other months. They aren&rsquo;t part of this
-                statement, don&rsquo;t count toward its totals, and can&rsquo;t be matched here.
-                Each row shows where it belongs. &ldquo;Not in any reconciled month&rdquo; means
-                the month it is dated in is already closed (often a late, back-dated bank
-                posting): check it against that month&rsquo;s bank statement.
-              </div>
-              {renderTable(outOfPeriod, true)}
+            Bank lines (this statement period)
+          </h2>
+          {inPeriod.length === 0 ? (
+            <div className="bg-gray-50 rounded-2xl p-10 text-center text-gray-500">
+              {canAct ? "No bank rows yet. Upload your first download above." : "No bank rows yet."}
             </div>
+          ) : (
+            renderTable(inPeriod)
           )}
         </div>
-      )}
 
-      {matchPickerLine && (
-        <ReconciliationMatchPicker
-          sessionId={sessionId}
-          bankLine={matchPickerLine}
-          candidateTransactions={candidateTransactions}
-          open={Boolean(matchPickerLine)}
-          onOpenChange={(o) => !o && setMatchPickerLine(null)}
-          initialQuery={matchPickerQuery}
-          sessionBankAccountId={bankAccountId}
+        {outOfPeriod.length > 0 && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowOutOfPeriod((v) => !v)}
+              className="flex items-center gap-1 text-sm font-semibold text-gray-600 hover:text-gray-900 transition focus:outline-none focus:ring-2 focus:ring-lions-blue rounded px-1 py-0.5"
+              aria-expanded={showOutOfPeriod}
+            >
+              <span aria-hidden="true">{showOutOfPeriod ? "▾" : "▸"}</span>
+              {showOutOfPeriod ? "Hide" : "Show"} {outOfPeriod.length} row
+              {outOfPeriod.length === 1 ? "" : "s"} outside this statement period
+            </button>
+            {showOutOfPeriod && (
+              <div className="mt-3">
+                <div className="mb-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+                  Your bank files include rows from other months. They aren&rsquo;t part of this
+                  statement, don&rsquo;t count toward its totals, and can&rsquo;t be matched here.
+                  Each row shows where it belongs. &ldquo;Not in any reconciled month&rdquo; means
+                  the month it is dated in is already closed (often a late, back-dated bank
+                  posting): check it against that month&rsquo;s bank statement.
+                </div>
+                {renderTable(outOfPeriod, true)}
+              </div>
+            )}
+          </div>
+        )}
+
+        {matchPickerLine && (
+          <ReconciliationMatchPicker
+            sessionId={sessionId}
+            bankLine={matchPickerLine}
+            candidateTransactions={candidateTransactions}
+            open={Boolean(matchPickerLine)}
+            onOpenChange={(o) => !o && setMatchPickerLine(null)}
+            initialQuery={matchPickerQuery}
+            sessionBankAccountId={bankAccountId}
+          />
+        )}
+
+        {createLine && (
+          <ReconciliationCreateFromBankLineDialog
+            sessionId={sessionId}
+            bankLine={createLine}
+            funds={funds}
+            categories={categories}
+            open={Boolean(createLine)}
+            onOpenChange={(o) => !o && setCreateLine(null)}
+            onUseCandidate={(c) => handleUseCandidate(createLine, c)}
+            prefill={prefills[createLine.id]}
+          />
+        )}
+
+        {repair && (
+          <CorrectReimbursementDialog
+            transactionId={repair.transactionId}
+            mode="add_bank_account"
+            preselectBankAccountId={bankAccountId}
+            open
+            onSaved={() => {
+              repairSavedRef.current = true;
+            }}
+            onOpenChange={(o) => {
+              if (o) return;
+              const { line } = repair;
+              const saved = repairSavedRef.current;
+              setRepair(null);
+              // Repaired: it now appears in the picker, filtered to this amount.
+              if (saved) openPicker(line, (Math.abs(line.amountCents) / 100).toFixed(2));
+            }}
+          />
+        )}
+
+        <ConfirmDialog
+          open={Boolean(unmatchTarget)}
+          onOpenChange={(o) => !o && setUnmatchTarget(null)}
+          title="Unmatch this transaction?"
+          description={
+            unmatchTarget
+              ? `Removes ${unmatchTarget.label} from this batch. It returns to unmatched — you can re-match at any time. Any other transactions matched to this bank line are unaffected.`
+              : "This removes the link between the bank line and the transaction. It returns to unmatched — you can re-match at any time."
+          }
+          confirmLabel="Unmatch"
+          destructive
+          onConfirm={handleUnmatch}
         />
-      )}
 
-      {createLine && (
-        <ReconciliationCreateFromBankLineDialog
-          sessionId={sessionId}
-          bankLine={createLine}
-          funds={funds}
-          categories={categories}
-          open={Boolean(createLine)}
-          onOpenChange={(o) => !o && setCreateLine(null)}
-          onUseCandidate={(c) => handleUseCandidate(createLine, c)}
+        <ConfirmDialog
+          open={Boolean(removeTarget)}
+          onOpenChange={(o) => !o && setRemoveTarget(null)}
+          title="Remove this bank row?"
+          description={
+            removeTarget
+              ? removeRowDescription({
+                  postingDate: removeTarget.postingDate,
+                  amountCents: removeTarget.amountCents,
+                  matchCount: removeTarget.matchedTransactionIds.length,
+                })
+              : ""
+          }
+          confirmLabel="Remove row"
+          destructive
+          onConfirm={handleRemove}
         />
-      )}
-
-      {repair && (
-        <CorrectReimbursementDialog
-          transactionId={repair.transactionId}
-          mode="add_bank_account"
-          preselectBankAccountId={bankAccountId}
-          open
-          onSaved={() => {
-            repairSavedRef.current = true;
-          }}
-          onOpenChange={(o) => {
-            if (o) return;
-            const { line } = repair;
-            const saved = repairSavedRef.current;
-            setRepair(null);
-            // Repaired: it now appears in the picker, filtered to this amount.
-            if (saved) openPicker(line, (Math.abs(line.amountCents) / 100).toFixed(2));
-          }}
-        />
-      )}
-
-      <ConfirmDialog
-        open={Boolean(unmatchTarget)}
-        onOpenChange={(o) => !o && setUnmatchTarget(null)}
-        title="Unmatch this transaction?"
-        description={
-          unmatchTarget
-            ? `Removes ${unmatchTarget.label} from this batch. It returns to unmatched — you can re-match at any time. Any other transactions matched to this bank line are unaffected.`
-            : "This removes the link between the bank line and the transaction. It returns to unmatched — you can re-match at any time."
-        }
-        confirmLabel="Unmatch"
-        destructive
-        onConfirm={handleUnmatch}
-      />
-
-      <ConfirmDialog
-        open={Boolean(removeTarget)}
-        onOpenChange={(o) => !o && setRemoveTarget(null)}
-        title="Remove this bank row?"
-        description={
-          removeTarget
-            ? removeRowDescription({
-                postingDate: removeTarget.postingDate,
-                amountCents: removeTarget.amountCents,
-                matchCount: removeTarget.matchedTransactionIds.length,
-              })
-            : ""
-        }
-        confirmLabel="Remove row"
-        destructive
-        onConfirm={handleRemove}
-      />
+      </div>
     </div>
   );
 }

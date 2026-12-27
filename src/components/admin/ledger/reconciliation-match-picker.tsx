@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
@@ -16,6 +16,8 @@ import {
   pickerNeedsHintLookup,
   offerInsteadAction,
 } from "./create-from-bank-line-logic";
+import { orderForPicker } from "@/lib/reconciliation-suggest";
+import { paymentMethodLabel } from "./reconciliation-suggestions-logic";
 
 function formatDollars(cents: number): string {
   const sign = cents < 0 ? "-" : "";
@@ -32,33 +34,15 @@ function signedAmount(txn: CandidateTransactionRow): number {
   return txn.flow === "expense" ? -txn.amountCents : txn.amountCents;
 }
 
-const PAYMENT_METHOD_LABELS: Record<string, string> = {
-  check: "Check",
-  cash: "Cash",
-  zeffy: "Zeffy",
-  debit_card: "Debit Card",
-  bill_pay: "Bill Pay",
-  other: "Other",
-};
-
-function paymentMethodLabel(method: string): string {
-  return (
-    PAYMENT_METHOD_LABELS[method] ??
-    method
-      .split("_")
-      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-      .join(" ")
-  );
-}
-
-type SortKey = "date" | "amount";
+type SortKey = "likely" | "date" | "amount";
 
 interface ReconciliationMatchPickerProps {
   sessionId: string;
   bankLine: BankLineWithMatch;
   /** Every unreconciled, unmatched posted transaction on this account —
    *  income AND expense alike, NOT pre-filtered or ranked (candidate list is
-   *  deliberately generic — Phase 1 Scope Decision, DECISION-051). The
+   *  deliberately generic — Phase 1 Scope Decision, DECISION-051; the default
+   *  order lists same-amount entries first, DECISION-136). The
    *  payment-method chips and sort below are pure client-side display
    *  narrowing; they never remove a row from the underlying selectable set. */
   candidateTransactions: CandidateTransactionRow[];
@@ -97,7 +81,7 @@ export default function ReconciliationMatchPicker({
   const [repairTxnId, setRepairTxnId] = useState<string | null>(null);
   const needsHintLookup = pickerNeedsHintLookup(bankLine, candidateTransactions);
   const [activeMethods, setActiveMethods] = useState<Set<string>>(new Set());
-  const [sortKey, setSortKey] = useState<SortKey>("date");
+  const [sortKey, setSortKey] = useState<SortKey>("likely");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [committing, setCommitting] = useState(false);
@@ -156,15 +140,25 @@ export default function ReconciliationMatchPicker({
     return rows;
   }, [query, activeMethods, candidateTransactions]);
 
-  const sorted = useMemo(() => {
-    const rows = [...filtered];
+  // Likeliest first: entries for this amount, then the rest by date. Nothing is
+  // dropped or preselected; Date and Amount sort the whole list instead.
+  const { sorted, sameAmountCount, checkMatchIds } = useMemo(() => {
+    const rows = [...filtered].sort((a, b) => a.txnDate.localeCompare(b.txnDate));
+    const order = orderForPicker(bankLine, rows);
+    if (sortKey === "likely") {
+      return {
+        sorted: [...order.sameAmount, ...order.rest],
+        sameAmountCount: order.sameAmount.length,
+        checkMatchIds: order.checkMatchIds,
+      };
+    }
     rows.sort((a, b) => {
       const cmp =
         sortKey === "date" ? a.txnDate.localeCompare(b.txnDate) : signedAmount(a) - signedAmount(b);
       return sortDir === "asc" ? cmp : -cmp;
     });
-    return rows;
-  }, [filtered, sortKey, sortDir]);
+    return { sorted: rows, sameAmountCount: 0, checkMatchIds: order.checkMatchIds };
+  }, [filtered, bankLine, sortKey, sortDir]);
 
   // Itemized sweep batches among the candidates (B-172 Inc 2b, B12).
   const sweepGroups = useMemo(() => groupSweepCandidates(candidateTransactions), [candidateTransactions]);
@@ -404,6 +398,17 @@ export default function ReconciliationMatchPicker({
           )}
 
           <div className="mt-4">
+            {sortKey !== "likely" && (
+              <div className="mb-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setSortKey("likely")}
+                  className="min-h-[44px] rounded-lg px-2 text-sm font-semibold text-lions-blue hover:text-lions-blue-dark hover:underline focus:outline-none focus:ring-2 focus:ring-lions-blue"
+                >
+                  Likeliest first
+                </button>
+              </div>
+            )}
             {sorted.length === 0 ? (
               <div className="bg-gray-50 rounded-2xl p-8 text-center text-gray-500 text-sm">
                 {candidateTransactions.length === 0
@@ -449,37 +454,63 @@ export default function ReconciliationMatchPicker({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 bg-white">
-                      {sorted.map((t) => {
+                      {sorted.map((t, i) => {
                         const checked = selectedIds.has(t.id);
+                        const heading =
+                          sameAmountCount === 0
+                            ? null
+                            : i === 0
+                              ? "Same amount as this bank row"
+                              : i === sameAmountCount
+                                ? "Other entries"
+                                : null;
                         return (
-                          <tr key={t.id} className={checked ? "bg-lions-blue/5" : undefined}>
-                            <td className="px-3 py-2 whitespace-nowrap">
-                              <label className="flex h-11 w-11 -my-3 cursor-pointer items-center justify-center">
-                                <span className="sr-only">
-                                  Select {t.party || t.memo || "transaction"} for{" "}
-                                  {formatDollars(signedAmount(t))} on {formatCalendarDate(t.txnDate)}
-                                </span>
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleRow(t.id)}
-                                  className="h-4 w-4 rounded border-gray-300 text-lions-blue focus:outline-none focus:ring-2 focus:ring-lions-blue"
-                                />
-                              </label>
-                            </td>
-                            <td className="px-3 py-2 text-sm text-gray-700 whitespace-nowrap">
-                              {formatCalendarDate(t.txnDate)}
-                            </td>
-                            <td className="px-3 py-2 text-sm text-gray-700">
-                              {t.party || t.memo || <span className="text-gray-400">&mdash;</span>}
-                            </td>
-                            <td className="px-3 py-2 text-sm text-gray-700 tabular-nums whitespace-nowrap">
-                              {t.checkNumber ?? "—"}
-                            </td>
-                            <td className="px-3 py-2 text-sm font-semibold tabular-nums text-right whitespace-nowrap">
-                              {formatDollars(signedAmount(t))}
-                            </td>
-                          </tr>
+                          <Fragment key={t.id}>
+                            {heading && (
+                              <tr className="bg-gray-100">
+                                <th
+                                  colSpan={5}
+                                  scope="colgroup"
+                                  className="px-3 py-1.5 text-left text-xs font-semibold text-gray-700"
+                                >
+                                  {heading}
+                                </th>
+                              </tr>
+                            )}
+                            <tr className={checked ? "bg-lions-blue/5" : undefined}>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <label className="flex h-11 w-11 -my-3 cursor-pointer items-center justify-center">
+                                  <span className="sr-only">
+                                    Select {t.party || t.memo || "transaction"} for{" "}
+                                    {formatDollars(signedAmount(t))} on {formatCalendarDate(t.txnDate)}
+                                  </span>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleRow(t.id)}
+                                    className="h-4 w-4 rounded border-gray-300 text-lions-blue focus:outline-none focus:ring-2 focus:ring-lions-blue"
+                                  />
+                                </label>
+                              </td>
+                              <td className="px-3 py-2 text-sm text-gray-700 whitespace-nowrap">
+                                {formatCalendarDate(t.txnDate)}
+                              </td>
+                              <td className="px-3 py-2 text-sm text-gray-700">
+                                {t.party || t.memo || <span className="text-gray-400">&mdash;</span>}
+                              </td>
+                              <td className="px-3 py-2 text-sm text-gray-700 tabular-nums whitespace-nowrap">
+                                {t.checkNumber ?? "—"}
+                                {checkMatchIds.has(t.id) && (
+                                  <span className="block text-xs font-semibold text-lions-blue">
+                                    Check # matches
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-sm font-semibold tabular-nums text-right whitespace-nowrap">
+                                {formatDollars(signedAmount(t))}
+                              </td>
+                            </tr>
+                          </Fragment>
                         );
                       })}
                     </tbody>

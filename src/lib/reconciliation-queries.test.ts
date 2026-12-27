@@ -20,19 +20,27 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
 
 const { mockDbState } = vi.hoisted(() => ({
-  mockDbState: { queue: [] as unknown[][], fields: [] as unknown[] },
+  mockDbState: { queue: [] as unknown[][], fields: [] as unknown[], wheres: [] as unknown[], limits: 0 },
 }));
 
 vi.mock("@/lib/db", () => {
   function chain(): unknown {
     const obj: Record<string, unknown> = {
       from: () => obj,
-      where: () => obj,
+      where: (w: unknown) => {
+        mockDbState.wheres.push(w);
+        return obj;
+      },
       orderBy: () => obj,
       groupBy: () => obj,
-      limit: () => obj,
+      limit: () => {
+        mockDbState.limits++;
+        return obj;
+      },
       innerJoin: () => obj,
       leftJoin: () => obj,
       then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
@@ -60,6 +68,8 @@ import {
   getLaterClosedSessionForAccount,
   listLaterClosedSessionsForAccount,
   listMatchedTransactionIds,
+  getUnmatchedRowsForAccount,
+  getPrefillHistory,
   type BankLineWithMatch,
 } from "./reconciliation-queries";
 import { ledgerTransactions, type LedgerBankLine } from "./db/schema";
@@ -67,6 +77,8 @@ import { ledgerTransactions, type LedgerBankLine } from "./db/schema";
 beforeEach(() => {
   mockDbState.queue = [];
   mockDbState.fields = [];
+  mockDbState.wheres = [];
+  mockDbState.limits = 0;
 });
 
 function makeBankLine(overrides: Partial<LedgerBankLine> = {}): LedgerBankLine {
@@ -372,5 +384,35 @@ describe("month-long reconciliation reads (DECISION-135)", () => {
       a: { kind: "in_no_period" },
       b: { kind: "belongs_to", monthStart: "2001-04-01" },
     });
+  });
+});
+
+describe("suggestion reads (DECISION-136)", () => {
+  const compile = (s: unknown) => new PgDialect().sqlToQuery(s as SQL);
+
+  it("counts a sweep batch against the hand-qualified outer column", async () => {
+    await getCandidateTransactionsForMatching("account-1");
+    const fields = mockDbState.fields[0] as Record<string, unknown>;
+    expect(compile(fields.sweepBatchSize).sql).toContain(
+      'WHERE b.sweep_leg_txn_id = "ledger_transactions"."sweep_leg_txn_id")',
+    );
+  });
+
+  it("unmatched rows: this account, in period, no match row", async () => {
+    await getUnmatchedRowsForAccount("account-1");
+    const where = compile(mockDbState.wheres[0]);
+    expect(where.sql).toContain('"ledger_bank_lines"."bank_account_id" = $1');
+    expect(where.sql).toContain('"ledger_bank_lines"."in_statement_period" = $2');
+    expect(where.sql).toContain('"ledger_reconciliation_matches"."id" is null');
+    expect(where.params).toEqual(["account-1", true]);
+  });
+
+  it("prefill history: bounded by date, no LIMIT, nothing about the entry filtered", async () => {
+    await getPrefillHistory("account-1", "1999-03-01");
+    const where = compile(mockDbState.wheres[0]);
+    expect(where.sql).toContain('"ledger_bank_lines"."posting_date" >= $3');
+    expect(where.sql).not.toContain("ledger_transactions");
+    expect(where.params).toEqual(["account-1", true, "1999-03-01"]);
+    expect(mockDbState.limits).toBe(0);
   });
 });

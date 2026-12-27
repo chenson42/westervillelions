@@ -47,4 +47,16 @@ describe("guide: reconciliation", () => {
     expect(t).toContain("has no bank account");
     expect(t).toContain("reopen the session");
   });
+  it("describes suggested matches and no longer says they are coming", () => {
+    expect(t).toContain("Suggested matches");
+    expect(t).toContain("Nothing is matched until you do");
+    expect(t).toContain("Entries for the same amount are listed first");
+    expect(t).not.toContain("Coming soon");
+  });
+  it("says which rows are not prefilled without claiming all deposits are skipped — regression for the prefill wording", () => {
+    // A "REMOTE ONLINE DEPOSIT" row IS prefilled (reconciliation-prefill.test.ts F2).
+    expect(t).not.toContain("Checks and deposits are not prefilled");
+    expect(t).toContain("rows whose bank description starts with");
+    expect(t).toContain("are not prefilled");
+  });
 });

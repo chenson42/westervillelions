@@ -22,7 +22,7 @@ import {
   ledgerReimbursements,
   ledgerTransactions,
 } from "@/lib/db/schema";
-import { isOwnReimbursementRequest } from "@/lib/ledger";
+import { checkNumbersMatch, isOwnReimbursementRequest } from "@/lib/ledger";
 import { paidReimbursementExists } from "@/lib/ledger-reimbursement-link";
 import type { CreateFromBankLineCandidate } from "@/lib/ledger-reimbursement-correction";
 
@@ -188,13 +188,6 @@ export async function findDuplicateRows(
 // ---------------------------------------------------------------------------
 // Create-from-bank-line candidates (B-108 / DECISION-114)
 // ---------------------------------------------------------------------------
-
-/** Compare a candidate's check number to the bank line's "Check or Slip #" (trimmed, case-insensitive). */
-function checkNumbersMatch(a: string | null, b: string | null): boolean {
-  const x = a?.trim().toLowerCase();
-  const y = b?.trim().toLowerCase();
-  return !!x && !!y && x === y;
-}
 
 /**
  * Advisory candidates for a DEBIT bank line about to be turned into a new

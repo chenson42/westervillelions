@@ -75,3 +75,17 @@ describe("picker wiring: Match this batch (B-172 Inc 2b, B12)", () => {
     expect(picker).toContain("!summary.balanced");
   });
 });
+
+describe("picker wiring: likeliest first (DECISION-136)", () => {
+  const picker = readFileSync(join(__dirname, "reconciliation-match-picker.tsx"), "utf8");
+  it("orders with the shared helper, labels a check match and offers the way back", () => {
+    expect(picker).toContain("orderForPicker(");
+    expect(picker).toContain('useState<SortKey>("likely")');
+    expect(picker).toContain("Likeliest first");
+    expect(picker).toContain("Check # matches");
+    expect(picker).toContain("Same amount as this bank row");
+    expect(picker).toContain("setSelectedIds(new Set(g.ids))");
+    expect(picker).toContain("useState<Set<string>>(new Set())");
+    expect(picker).not.toContain("suggestMatches");
+  });
+});

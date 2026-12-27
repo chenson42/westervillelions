@@ -491,7 +491,7 @@ export function isRemovableLine(l: {
 // naive-timestamp-as-UTC bug class).
 // ---------------------------------------------------------------------------
 
-function daysBetweenUTC(fromDate: string, toDate: string): number {
+export function daysBetweenUTC(fromDate: string, toDate: string): number {
   const [fy, fm, fd] = fromDate.split("-").map(Number);
   const [ty, tm, td] = toDate.split("-").map(Number);
   const fromUTC = Date.UTC(fy, fm - 1, fd);
@@ -832,6 +832,31 @@ export type CloseBlockedBody = {
   error: string;
   code: "close_blocked";
   blockers: CloseBlocker[];
+};
+
+// ---------------------------------------------------------------------------
+// Confirm suggested matches (DECISION-136)
+// POST /api/admin/ledger/reconciliation/sessions/[sessionId]/confirm-suggestions
+// ---------------------------------------------------------------------------
+
+export const MAX_CONFIRM_PAIRS = 200;
+
+export type SuggestionPair = { bankLineId: string; transactionId: string };
+
+export type ConfirmSuggestionsBody = { pairs: SuggestionPair[] };
+
+export type ConfirmSkipReason =
+  | "row_gone"
+  | "row_already_matched"
+  | "already_this_pair"
+  | "entry_unavailable"
+  | "no_longer_clear";
+
+export type ConfirmSuggestionsResponse = {
+  /** Request order. */
+  matched: SuggestionPair[];
+  /** Request order. */
+  skipped: (SuggestionPair & { reason: ConfirmSkipReason })[];
 };
 
 /** Refusals every session route can answer with. */

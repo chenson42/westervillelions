@@ -1,6 +1,6 @@
 /**
  * Fixtures for e2e/reconciliation-month.spec.ts (month-long reconciliation,
- * DECISION-135).
+ * DECISION-135) and e2e/reconciliation-suggestions.spec.ts (DECISION-136).
  *
  * Direct DB inserts on the dev DB (`DATABASE_URL`, never prod). Everything hangs
  * off throwaway Club bank accounts named "E2E QA Recon ...", two example.invalid
@@ -15,7 +15,7 @@
  */
 import type { APIRequestContext, Browser, BrowserContext } from "@playwright/test";
 import bcrypt from "bcryptjs";
-import { and, eq, inArray, like, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, like, or, sql } from "drizzle-orm";
 import { db } from "../../src/lib/db";
 import {
   features,
@@ -95,6 +95,15 @@ export async function cleanupReconFixtures(): Promise<void> {
     await db
       .delete(ledgerReconciliationSessions)
       .where(inArray(ledgerReconciliationSessions.bankAccountId, accountIds));
+    // Sweep copies first: their pointer to the leg is ON DELETE RESTRICT.
+    await db
+      .delete(ledgerTransactions)
+      .where(
+        and(
+          inArray(ledgerTransactions.bankAccountId, accountIds),
+          isNotNull(ledgerTransactions.sweepLegTxnId),
+        ),
+      );
     await db.delete(ledgerTransactions).where(inArray(ledgerTransactions.bankAccountId, accountIds));
     await db.delete(ledgerBankAccounts).where(inArray(ledgerBankAccounts.id, accountIds));
   }
@@ -141,6 +150,7 @@ export async function seedEntry(
   date: string,
   cents: number,
   label: string,
+  extra: { checkNumber?: string; categoryId?: string; sweepLegTxnId?: string } = {},
 ): Promise<string> {
   const [row] = await db
     .insert(ledgerTransactions)
@@ -154,6 +164,7 @@ export async function seedEntry(
       party: `${PARTY} ${label}`,
       status: "posted",
       recordedByUserId: ids.adminUserId,
+      ...extra,
     })
     .returning({ id: ledgerTransactions.id });
   return row.id;
@@ -197,6 +208,8 @@ export async function seedLine(args: {
   inPeriod?: boolean;
   entryIds?: string[];
   adminUserId: string;
+  check?: string;
+  rawType?: string;
 }): Promise<string> {
   const [line] = await db
     .insert(ledgerBankLines)
@@ -207,6 +220,8 @@ export async function seedLine(args: {
       description: args.description,
       amountCents: args.cents,
       balanceCents: args.balanceCents ?? null,
+      checkOrSlipNumber: args.check ?? null,
+      rawType: args.rawType ?? null,
       inStatementPeriod: args.inPeriod ?? true,
       dedupeKey: `${args.date}|${args.description.toLowerCase()}|${args.cents}||0`,
     })
